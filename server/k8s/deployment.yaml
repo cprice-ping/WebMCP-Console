@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: consoleapi
-  namespace: webmcp
   labels:
     app: consoleapi
 spec:

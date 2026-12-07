@@ -83,16 +83,16 @@ The broker holds the client secret and `auth_req_id` server-side; the tab only e
 
 ### k8s deploy (broker)
 
+Manifests apply to your current kubectl context's default namespace.
+
 ```bash
-# Namespace + config
-kubectl apply -f server/k8s/namespace.yaml
+# Config
 kubectl apply -f server/k8s/configmap.yaml
 
 # Secret (imperatively — never commit real values)
 kubectl create secret generic consoleapi-secrets \
   --from-literal=HEADLESS_CLIENT_ID=<CIBA client_id> \
-  --from-literal=HEADLESS_CLIENT_SECRET=<CIBA client secret> \
-  -n webmcp
+  --from-literal=HEADLESS_CLIENT_SECRET=<CIBA client secret>
 
 # Build and push your image
 docker build -t pricecs/webmcp-console-api:latest server/
