@@ -195,39 +195,41 @@ body {
 .nav-group {
   border-radius: 14px;
   border: 1px solid transparent;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   overflow: hidden;
   transition: 220ms ease;
+}
+
+.nav-group-title {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  margin: 0 0 4px;
+  padding: 0 12px;
 }
 
 .nav-group button {
   display: block;
   width: 100%;
-  border: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: transparent;
-  padding: 11px 12px;
+  padding: 9px 12px;
   text-align: left;
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.nav-group ul {
-  list-style: none;
-  margin: 0;
-  padding: 0 12px 10px;
+.nav-group button:hover {
+  background: #f5f5ef;
 }
 
-.nav-group li {
-  font-size: 0.87rem;
-  color: var(--muted);
-  padding: 2px 0;
-}
-
-.nav-group.active {
+.nav-group button.active-nav-item {
   border-color: var(--brand);
   background: var(--brand-soft);
-  transform: translateX(2px);
+  color: var(--brand);
 }
 
 .main-view {
@@ -428,6 +430,20 @@ body {
   grid-template-columns: 1.4fr 1.2fr 1.6fr 0.6fr 0.9fr;
 }
 
+.row.pops-row {
+  grid-template-columns: 1.4fr 0.6fr 1fr 1.6fr;
+}
+
+.row.envs-row {
+  grid-template-columns: 1.6fr 1fr 0.7fr 1.8fr;
+}
+
+.mono-id {
+  overflow-wrap: anywhere;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 .row.head {
   background: #f7f6f1;
   font-weight: 600;
@@ -451,11 +467,6 @@ body {
   color: var(--muted);
   font-style: italic;
   font-size: 0.9rem;
-}
-
-.main-view section:nth-of-type(3) .row,
-.main-view section:nth-of-type(4) .row {
-  grid-template-columns: 1fr 1fr 1fr 1fr 1fr;
 }
 
 .output-panel pre {

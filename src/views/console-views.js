@@ -1,10 +1,20 @@
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[ch]);
+}
+
 function renderToolInputField(propName, schema) {
   if (Array.isArray(schema.enum)) {
     return `
       <label>
-        ${propName}
-        <select name="${propName}">
-          ${schema.enum.map((v) => `<option value="${v}">${v}</option>`).join("")}
+        ${escapeHtml(propName)}
+        <select name="${escapeHtml(propName)}">
+          ${schema.enum.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join("")}
         </select>
       </label>
     `;
@@ -13,8 +23,8 @@ function renderToolInputField(propName, schema) {
   if (schema.type === "boolean") {
     return `
       <label>
-        ${propName}
-        <select name="${propName}">
+        ${escapeHtml(propName)}
+        <select name="${escapeHtml(propName)}">
           <option value="true">true</option>
           <option value="false">false</option>
         </select>
@@ -24,8 +34,8 @@ function renderToolInputField(propName, schema) {
 
   return `
     <label>
-      ${propName}
-      <input name="${propName}" type="text" ${schema.type === "number" ? 'inputmode="numeric"' : ""} />
+      ${escapeHtml(propName)}
+      <input name="${escapeHtml(propName)}" type="text" ${schema.type === "number" ? 'inputmode="numeric"' : ""} />
     </label>
   `;
 }
@@ -33,10 +43,17 @@ function renderToolInputField(propName, schema) {
 function envTypeBadge(type) {
   const colours = { PRODUCTION: "#d44540", SANDBOX: "#0a7a78" };
   const colour = colours[type] || "#5a646b";
-  return `<span class="env-badge" style="background:${colour}">${type || "UNKNOWN"}</span>`;
+  return `<span class="env-badge" style="background:${colour}">${escapeHtml(type || "UNKNOWN")}</span>`;
 }
 
-export function createViews({ state, registry, navItems, pageLabel, getPreferredUsername, getAuthzEndpoint }) {
+function countOrDash(values, loading) {
+  if (values === null || values === undefined) {
+    return loading ? "&hellip;" : "&mdash;";
+  }
+  return values.length;
+}
+
+export function createViews({ state, registry, navGroups, pageLabel, getPreferredUsername, getAuthzEndpoint }) {
   function loginPageMarkup() {
     const { config, pendingCallback, status } = state.auth;
     const redirectUri = window.location.origin + window.location.pathname;
@@ -54,20 +71,20 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
             <form data-auth-form="true" class="auth-form">
               <label>
                 PingOne EnvID
-                <input name="envId" value="${config.envId}" placeholder="2087f9ab-c416-45c4-92f1-22bbc894407c" required />
+                <input name="envId" value="${escapeHtml(config.envId)}" placeholder="2087f9ab-c416-45c4-92f1-22bbc894407c" required />
               </label>
               <label>
                 OIDC ClientID
-                <input name="clientId" value="${config.clientId}" placeholder="9691a97b-0a88-49d5-b566-44ca4750b244" required />
+                <input name="clientId" value="${escapeHtml(config.clientId)}" placeholder="9691a97b-0a88-49d5-b566-44ca4750b244" required />
               </label>
               <label>
                 Redirect URI
-                <input name="redirectUri" value="${redirectUri}" readonly />
+                <input name="redirectUri" value="${escapeHtml(redirectUri)}" readonly />
               </label>
               <button type="submit" class="login-button">${pendingCallback ? "Completing login..." : "Login with PingOne"}</button>
             </form>
-            <p class="auth-status">${status || ""}</p>
-            <p class="auth-endpoint">Authorize endpoint: ${config.envId ? getAuthzEndpoint(config.envId) : "https://auth.pingone.com/<envId>/as/authorize"}</p>
+            <p class="auth-status">${escapeHtml(status || "")}</p>
+            <p class="auth-endpoint">Authorize endpoint: ${config.envId ? escapeHtml(getAuthzEndpoint(config.envId)) : "https://auth.pingone.com/&lt;envId&gt;/as/authorize"}</p>
           </section>
         </div>
       </div>
@@ -85,137 +102,198 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
 
     return `
       <div class="auth-header-bar">
-        <div class="auth-badge">Signed in as ${preferredUsername}</div>
+        <div class="auth-badge">Signed in as ${escapeHtml(preferredUsername)}</div>
         <div class="auth-header-actions">
           <button type="button" class="secondary danger" data-signout="true">Sign Out</button>
         </div>
-        <p class="auth-header-status">${status || ""}</p>
+        <p class="auth-header-status">${escapeHtml(status || "")}</p>
       </div>
     `;
   }
 
-  function pageContentMarkup(pageId) {
-    if (pageId === "console") {
-      return `
-        <section class="panel">
-          <h2>Environment Overview</h2>
-          <p>Use the left navigation or run the common tool <strong>console.open_page</strong> to switch pages.</p>
-          <div class="stats-grid">
-            <article>
-              <h3>Users</h3>
-              <p>${state.p1.users === null ? (state.p1.dataLoading ? "…" : "—") : state.p1.users.length}</p>
-            </article>
-            <article>
-              <h3>Applications</h3>
-              <p>${state.p1.applications === null ? (state.p1.dataLoading ? "…" : "—") : state.p1.applications.length}</p>
-            </article>
-          </div>
-        </section>
-      `;
-    }
-
-    if (pageId === "userManagement") {
-      const { users, dataLoading } = state.p1;
-      let body;
-      if (dataLoading) {
-        body = `<p class="data-loading">Loading users…</p>`;
-      } else if (!users) {
-        body = `<p class="data-empty">No environment selected.</p>`;
-      } else if (users.length === 0) {
-        body = `<p class="data-empty">No users found in this environment.</p>`;
-      } else {
-        body = `
-          <div class="table-like">
-            <div class="row users-row head"><span>Username</span><span>Name</span><span>Email</span><span>Enabled</span><span>Created</span></div>
-            ${users
-              .map(
-                (u) => `
-              <div class="row users-row">
-                <span>${u.username ?? "—"}</span>
-                <span>${[u.name?.given, u.name?.family].filter(Boolean).join(" ") || "—"}</span>
-                <span>${u.email ?? "—"}</span>
-                <span>${u.enabled ? "Yes" : "No"}</span>
-                <span>${u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "—"}</span>
-              </div>`
-              )
-              .join("")}
-          </div>`;
-      }
-      return `
-        <section class="panel">
-          <h2>Users <span class="count-badge">${users ? users.length : ""}</span></h2>
-          ${body}
-        </section>
-      `;
-    }
-
-    if (pageId === "applicationManagement") {
-      const { applications, dataLoading } = state.p1;
-      let body;
-      if (dataLoading) {
-        body = `<p class="data-loading">Loading applications…</p>`;
-      } else if (!applications) {
-        body = `<p class="data-empty">No environment selected.</p>`;
-      } else if (applications.length === 0) {
-        body = `<p class="data-empty">No applications found in this environment.</p>`;
-      } else {
-        body = `
-          <div class="table-like">
-            <div class="row apps-row head"><span>Name</span><span>Type</span><span>Protocol</span><span>Enabled</span><span>Created</span></div>
-            ${applications
-              .map(
-                (a) => `
-              <div class="row apps-row">
-                <span>${a.name ?? "—"}</span>
-                <span>${a.type ?? "—"}</span>
-                <span>${a.protocol ?? "—"}</span>
-                <span>${a.enabled ? "Yes" : "No"}</span>
-                <span>${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : "—"}</span>
-              </div>`
-              )
-              .join("")}
-          </div>`;
-      }
-      return `
-        <section class="panel">
-          <h2>Applications <span class="count-badge">${applications ? applications.length : ""}</span></h2>
-          ${body}
-        </section>
-      `;
-    }
-
+  function overviewContent() {
     return `
       <section class="panel">
-        <h2>Environment Matrix</h2>
-        <div class="table-like">
-          <div class="row head"><span>Environment</span><span>Nodes</span><span>Maintenance</span><span>Secret Rotation</span></div>
-          ${Object.entries(state.data.environments)
-            .map(
-              ([name, details]) =>
-                `<div class="row"><span>${name}</span><span>${details.nodes}</span><span>${String(details.maintenance)}</span><span>${details.lastSecretRotation}</span></div>`
-            )
-            .join("")}
+        <h2>Environment Overview</h2>
+        <p>Environment-scoped data for <strong>${escapeHtml(state.p1.environments.find((e) => e.id === state.p1.selectedEnvId)?.name || "no environment selected")}</strong>.</p>
+        <div class="stats-grid">
+          <article>
+            <h3>Users</h3>
+            <p>${countOrDash(state.p1.users, state.p1.dataLoading)}</p>
+          </article>
+          <article>
+            <h3>Applications</h3>
+            <p>${countOrDash(state.p1.applications, state.p1.dataLoading)}</p>
+          </article>
+          <article>
+            <h3>Populations</h3>
+            <p>${countOrDash(state.p1.populations, state.p1.dataLoading)}</p>
+          </article>
         </div>
+      </section>
+      <section class="panel">
+        <h2>WebMCP tools</h2>
+        <p>Tools are registered with <code>document.modelContext</code> for the current page. Switching pages replaces the page-scoped tools (via an AbortController per the WebMCP spec); common tools stay registered.</p>
+        <p>Run a tool from the right-hand pane to see its structured result here.</p>
       </section>
     `;
   }
 
+  function usersContent() {
+    const { users, dataLoading } = state.p1;
+    let body;
+    if (dataLoading) {
+      body = `<p class="data-loading">Loading users&hellip;</p>`;
+    } else if (!users) {
+      body = `<p class="data-empty">No environment selected.</p>`;
+    } else if (users.length === 0) {
+      body = `<p class="data-empty">No users found in this environment.</p>`;
+    } else {
+      body = `
+        <div class="table-like">
+          <div class="row users-row head"><span>Username</span><span>Name</span><span>Email</span><span>Enabled</span><span>Created</span></div>
+          ${users
+            .map(
+              (u) => `
+            <div class="row users-row">
+              <span>${escapeHtml(u.username) || "&mdash;"}</span>
+              <span>${escapeHtml([u.name?.given, u.name?.family].filter(Boolean).join(" ")) || "&mdash;"}</span>
+              <span>${escapeHtml(u.email) || "&mdash;"}</span>
+              <span>${u.enabled ? "Yes" : "No"}</span>
+              <span>${u.createdAt ? escapeHtml(new Date(u.createdAt).toLocaleDateString()) : "&mdash;"}</span>
+            </div>`
+            )
+            .join("")}
+        </div>`;
+    }
+    return `
+      <section class="panel">
+        <h2>Users <span class="count-badge">${users ? users.length : ""}</span></h2>
+        ${body}
+      </section>
+    `;
+  }
+
+  function populationsContent() {
+    const { populations, dataLoading } = state.p1;
+    let body;
+    if (dataLoading) {
+      body = `<p class="data-loading">Loading populations&hellip;</p>`;
+    } else if (!populations) {
+      body = `<p class="data-empty">No environment selected.</p>`;
+    } else if (populations.length === 0) {
+      body = `<p class="data-empty">No populations found in this environment.</p>`;
+    } else {
+      body = `
+        <div class="table-like">
+          <div class="row pops-row head"><span>Name</span><span>Users</span><span>Created</span><span>ID</span></div>
+          ${populations
+            .map(
+              (p) => `
+            <div class="row pops-row">
+              <span>${escapeHtml(p.name)}</span>
+              <span>${p.userCount ?? 0}</span>
+              <span>${p.createdAt ? escapeHtml(new Date(p.createdAt).toLocaleDateString()) : "&mdash;"}</span>
+              <span class="mono-id">${escapeHtml(p.id)}</span>
+            </div>`
+            )
+            .join("")}
+        </div>`;
+    }
+    return `
+      <section class="panel">
+        <h2>Populations <span class="count-badge">${populations ? populations.length : ""}</span></h2>
+        ${body}
+      </section>
+    `;
+  }
+
+  function applicationsContent() {
+    const { applications, dataLoading } = state.p1;
+    let body;
+    if (dataLoading) {
+      body = `<p class="data-loading">Loading applications&hellip;</p>`;
+    } else if (!applications) {
+      body = `<p class="data-empty">No environment selected.</p>`;
+    } else if (applications.length === 0) {
+      body = `<p class="data-empty">No applications found in this environment.</p>`;
+    } else {
+      body = `
+        <div class="table-like">
+          <div class="row apps-row head"><span>Name</span><span>Type</span><span>Protocol</span><span>Enabled</span><span>Created</span></div>
+          ${applications
+            .map(
+              (a) => `
+            <div class="row apps-row">
+              <span>${escapeHtml(a.name)}</span>
+              <span>${escapeHtml(a.type)}</span>
+              <span>${escapeHtml(a.protocol)}</span>
+              <span>${a.enabled ? "Yes" : "No"}</span>
+              <span>${a.createdAt ? escapeHtml(new Date(a.createdAt).toLocaleDateString()) : "&mdash;"}</span>
+            </div>`
+            )
+            .join("")}
+        </div>`;
+    }
+    return `
+      <section class="panel">
+        <h2>Applications <span class="count-badge">${applications ? applications.length : ""}</span></h2>
+        ${body}
+      </section>
+    `;
+  }
+
+  function environmentsContent() {
+    const { environments, envsLoading } = state.p1;
+    let body;
+    if (envsLoading) {
+      body = `<p class="data-loading">Loading environments&hellip;</p>`;
+    } else if (environments.length === 0) {
+      body = `<p class="data-empty">No environments found.</p>`;
+    } else {
+      body = `
+        <div class="table-like">
+          <div class="row envs-row head"><span>Name</span><span>Type</span><span>Region</span><span>ID</span></div>
+          ${environments
+            .map(
+              (e) => `
+            <div class="row envs-row">
+              <span>${escapeHtml(e.name)}</span>
+              <span>${envTypeBadge(e.type)}</span>
+              <span>${escapeHtml(e.region) || "&mdash;"}</span>
+              <span class="mono-id">${escapeHtml(e.id)}</span>
+            </div>`
+            )
+            .join("")}
+        </div>`;
+    }
+    return `
+      <section class="panel">
+        <h2>Environments <span class="count-badge">${environments.length}</span></h2>
+        ${body}
+      </section>
+    `;
+  }
+
+  function pageContentMarkup(pageId) {
+    switch (pageId) {
+      case "overview":
+        return overviewContent();
+      case "users":
+        return usersContent();
+      case "populations":
+        return populationsContent();
+      case "applications":
+        return applicationsContent();
+      case "environments":
+        return environmentsContent();
+      default:
+        return `<section class="panel"><h2>Unknown page</h2></section>`;
+    }
+  }
+
   function renderToolsMarkup() {
     const tools = registry.listCurrentTools();
-    const titleByName = {
-      "console.open_page": "Open Admin Page",
-      "console.select_environment": "Select Environment",
-      "app.create_oidc_web_app_with_scopes": "Create OIDC Web App (with Scopes)",
-      "user.create": "Create User",
-      "user.suspend": "Suspend User",
-      "user.reset_mfa": "Reset MFA",
-      "app.deploy": "Deploy Release",
-      "app.rollback": "Rollback Release",
-      "app.toggle_feature_flag": "Toggle Feature Flag",
-      "env.maintenance_mode": "Set Maintenance Mode",
-      "env.rotate_secrets": "Rotate Secrets",
-      "env.scale_cluster": "Scale Cluster"
-    };
 
     return tools
       .map((tool) => {
@@ -225,11 +303,11 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
         return `
           <article class="tool-card">
             <header>
-              <h3>${titleByName[tool.name] || tool.name}</h3>
-              <code>${tool.name}</code>
+              <h3>${escapeHtml(tool.title || tool.name)}</h3>
+              <code>${escapeHtml(tool.name)}</code>
             </header>
-            <p>${tool.description}</p>
-            <form data-tool-name="${tool.name}">
+            <p>${escapeHtml(tool.description)}</p>
+            <form data-tool-name="${escapeHtml(tool.name)}">
               ${propEntries.map(([name, schema]) => renderToolInputField(name, schema)).join("")}
               <button type="submit">Run Tool</button>
             </form>
@@ -251,14 +329,14 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
           ${envsLoading
             ? `<span class="env-loading">Loading environments&hellip;</span>`
             : envsError
-            ? `<span class="env-error">${envsError}</span>`
+            ? `<span class="env-error">${escapeHtml(envsError)}</span>`
             : `<select id="env-picker" data-env-picker="true">
                 ${environments.length === 0
                   ? `<option value="">No environments found</option>`
                   : environments
                       .map(
                         (e) =>
-                          `<option value="${e.id}" ${e.id === selectedEnvId ? "selected" : ""}>${e.name} (${e.type})</option>`
+                          `<option value="${escapeHtml(e.id)}" ${e.id === selectedEnvId ? "selected" : ""}>${escapeHtml(e.name)} (${escapeHtml(e.type)})</option>`
                       )
                       .join("")}
                </select>
@@ -283,14 +361,18 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
           <h1>Admin Console</h1>
           <p class="subtitle">WebMCP Demo</p>
           <nav>
-            ${navItems
+            ${navGroups
               .map(
-                (item) => `
-                <section class="nav-group ${item.id === state.activePage ? "active" : ""}">
-                  <button data-nav-page="${item.id}">${item.title}</button>
-                  <ul>
-                    ${item.options.map((option) => `<li>${option}</li>`).join("")}
-                  </ul>
+                (group) => `
+                <section class="nav-group">
+                  ${group.label ? `<h2 class="nav-group-title">${escapeHtml(group.label)}</h2>` : ""}
+                  ${group.items
+                    .map(
+                      (item) => `
+                        <button data-nav-page="${escapeHtml(item.id)}" class="${item.id === state.activePage ? "active-nav-item" : ""}">${escapeHtml(item.title)}</button>
+                      `
+                    )
+                    .join("")}
                 </section>
               `
               )
@@ -304,9 +386,9 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
           <header class="main-header">
             <div>
               <p class="eyebrow">Current Page</p>
-              <h2>${pageLabel(state.activePage)}</h2>
+              <h2>${escapeHtml(pageLabel(state.activePage))}</h2>
             </div>
-            <div class="status-pill">${webmcpStatusMarkup()}</div>
+            <div class="status-pill">${escapeHtml(webmcpStatusMarkup())}</div>
           </header>
 
           ${pageContentMarkup(state.activePage)}
@@ -320,8 +402,8 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
         <aside class="tools-pane">
           <header>
             <h2>WebMCP Tools</h2>
-            <p>Registered with navigator.modelContext for ${pageLabel(state.activePage)}.</p>
-            <p class="registered-list">${state.webmcp.registeredTools.join(" | ") || "No registered tools yet"}</p>
+            <p>Registered with document.modelContext for ${escapeHtml(pageLabel(state.activePage))}.</p>
+            <p class="registered-list">${escapeHtml(state.webmcp.registeredTools.join(" | ") || "No registered tools yet")}</p>
           </header>
           <div class="tool-list">
             ${renderToolsMarkup()}
@@ -329,8 +411,8 @@ export function createViews({ state, registry, navItems, pageLabel, getPreferred
           <section class="activity-log">
             <h3>Recent Activity</h3>
             <ul>
-              ${state.data.activity
-                .map((entry) => `<li><strong>${entry.tool}</strong><span>${entry.at}</span><p>${entry.result}</p></li>`)
+              ${state.activity
+                .map((entry) => `<li><strong>${escapeHtml(entry.tool)}</strong><span>${escapeHtml(entry.at)}</span><p>${escapeHtml(entry.result)}</p></li>`)
                 .join("")}
             </ul>
           </section>

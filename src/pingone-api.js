@@ -1,12 +1,21 @@
 // Re-exports from the shared PingOne Admin SDK.
 // Local aliases preserve the existing names used throughout this app.
 export {
-  listEnvironments as readAllEnvironments,
-  listUsers as readAllUsers,
-  listApplications as readAllApplications,
+  createApplicationGrant,
+  createEnvironment,
+  createOidcWebApp,
+  createPopulation,
+  createUser,
+  deleteUserDevice,
+  getApplication,
   getUser as readUserById,
+  listApplications as readAllApplications,
+  listEnvironments as readAllEnvironments,
+  listPopulations,
   listResources as readAllResources,
   listResourceScopes as readResourceScopes,
-  createOidcWebApp,
-  createApplicationGrant
+  listUserDevices,
+  listUsers as readAllUsers,
+  setUserEnabled,
+  updateApplication
 } from "@pingone/admin-sdk/admin";

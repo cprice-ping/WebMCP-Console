@@ -36,6 +36,7 @@ export function attachEvents({
       saveLastEnvId(state.p1.selectedEnvId);
       state.p1.users = null;
       state.p1.applications = null;
+      state.p1.populations = null;
       render();
       workflows.loadEnvData();
     });
@@ -70,6 +71,7 @@ export function attachEvents({
   const signOutButton = app.querySelector("[data-signout]");
   if (signOutButton) {
     signOutButton.addEventListener("click", () => {
+      registry.unregisterAll();
       clearOidcSession();
       state.auth.session = null;
       state.auth.status = "Signed out.";
@@ -96,10 +98,13 @@ export function attachEvents({
       });
 
       const outputElement = app.querySelector("#tool-output");
+      if (outputElement) {
+        outputElement.textContent = "Running...";
+      }
       try {
         const result = await registry.invokeToolForDemo(toolName, args);
         const text = JSON.stringify(result, null, 2);
-        addActivity({ tool: toolName, result: text });
+        addActivity({ tool: toolName, result: result?.message || text.slice(0, 200) });
         outputElement.textContent = text;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unknown error";

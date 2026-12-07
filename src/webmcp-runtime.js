@@ -1,505 +1,598 @@
+// WebMCP runtime for the PingOne Admin Console.
+//
+// Targets the current WebMCP draft (Web Machine Learning CG Report,
+// 4 December 2026):
+//
+//   - Tools live on `document.modelContext` (navigator.modelContext was
+//     removed in Chromium 150).
+//   - There is no unregisterTool(): each registration carries an
+//     AbortSignal; aborting it unregisters the tool.
+//   - registerTool() resolves asynchronously; SPAs should hand the
+//     registration promise to waitForToolsUntil() so agents wait for
+//     dynamic registration to settle.
+//   - execute(input, { signal }) must return JSON-serializable data.
+//     Thrown error messages do NOT reach the agent (only a generic
+//     "tool rejected"), so expected failures are returned as
+//     { ok: false, error } payloads instead of exceptions. Only
+//     cancellation (AbortError) is re-thrown.
+//   - Tool names: 1-128 chars, ASCII alphanumerics plus _ - .
+
 const PAGES = {
-  console: "Console",
-  userManagement: "User Management",
-  applicationManagement: "Application Management",
-  environmentManagement: "Environment Management"
+  overview: "Overview",
+  users: "Users",
+  populations: "Populations",
+  applications: "Applications",
+  environments: "Environments"
 };
 
-const COMMON_TOOL_TEMPLATE = {
+// Tool templates follow the WebMCP ModelContextTool dictionary:
+// name / title / description / inputSchema / outputSchema? / annotations /
+// execute (execute is added by the registry). Descriptions say when to use a
+// tool rather than repeating the parameter list — that lives in inputSchema.
+
+const OPEN_PAGE_TOOL = {
   name: "console.open_page",
-  description: "Navigate to an Admin Console page from the left navigation.",
+  title: "Open console page",
+  description: "Navigate the Admin Console. Call this before tools that are scoped to a page.",
   inputSchema: {
     type: "object",
     properties: {
       page: {
         type: "string",
-        enum: Object.keys(PAGES)
+        enum: Object.keys(PAGES),
+        description: "Console page to open."
       }
     },
     required: ["page"],
     additionalProperties: false
   },
-  annotations: {
-    readOnlyHint: false
-  }
+  annotations: { readOnlyHint: true }
 };
 
-const SELECT_ENV_TOOL_TEMPLATE = {
+const SELECT_ENVIRONMENT_TOOL = {
   name: "console.select_environment",
-  description: "Switch the active PingOne environment by name. The name must match one of the environments returned after login.",
+  title: "Select environment",
+  description: "Switch the active PingOne environment by ID or name. Subsequent environment-scoped tools run against it.",
   inputSchema: {
     type: "object",
     properties: {
-      name: {
+      environment: {
         type: "string",
-        description: "The exact name of the PingOne environment to switch to."
+        description: "Environment ID (preferred) or environment name."
       }
     },
-    required: ["name"],
+    required: ["environment"],
     additionalProperties: false
   },
-  annotations: {
-    readOnlyHint: false
-  }
+  annotations: { readOnlyHint: true }
 };
 
-const ALWAYS_ON_TOOLS = [COMMON_TOOL_TEMPLATE, SELECT_ENV_TOOL_TEMPLATE];
+const userListOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+    count: { type: "number" },
+    users: { type: "array", items: { type: "object" } }
+  },
+  required: ["ok"]
+};
+
+const populationListOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+    count: { type: "number" },
+    populations: { type: "array", items: { type: "object" } }
+  },
+  required: ["ok"]
+};
+
+const applicationListOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+    count: { type: "number" },
+    applications: { type: "array", items: { type: "object" } }
+  },
+  required: ["ok"]
+};
+
+const environmentListOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+    count: { type: "number" },
+    environments: { type: "array", items: { type: "object" } }
+  },
+  required: ["ok"]
+};
+
+const ENVIRONMENT_TOOL_TEMPLATES = [
+  {
+    name: "env.list",
+    title: "List environments",
+    description: "List the PingOne environments this sign-in can administer, with type, region, and license.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: environmentListOutputSchema,
+    annotations: { readOnlyHint: true }
+  },
+  {
+    name: "env.create",
+    title: "Create environment",
+    description: "Create a new PingOne environment in the organization. Production environments are long-lived; prefer SANDBOX for testing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Environment name." },
+        description: { type: "string" },
+        region: {
+          type: "string",
+          enum: ["NA", "EU", "CA", "AP"],
+          description: "PingOne region. Defaults to NA."
+        },
+        type: {
+          type: "string",
+          enum: ["SANDBOX", "PRODUCTION"],
+          description: "Environment type. Defaults to SANDBOX."
+        }
+      },
+      required: ["name"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, consequentialHint: true }
+  }
+];
 
 const CONTEXT_TOOL_TEMPLATES = {
-  userManagement: [
+  overview: ENVIRONMENT_TOOL_TEMPLATES,
+  users: [
     {
-      name: "user.create",
-      description: "Create a new user with a role.",
+      name: "user.search",
+      title: "Search users",
+      description: "Search users in the active environment by username, email, or name substring. Returns user records with their IDs.",
       inputSchema: {
         type: "object",
         properties: {
-          name: { type: "string" },
-          role: { type: "string", enum: ["viewer", "operator", "admin"] }
+          search: {
+            type: "string",
+            description: "Case-insensitive substring matched against username, email, and name. Omit to list all users."
+          },
+          limit: {
+            type: "number",
+            description: "Maximum users to return (1-100). Defaults to 25."
+          }
         },
-        required: ["name", "role"],
         additionalProperties: false
       },
-      annotations: {
-        readOnlyHint: false
-      }
+      outputSchema: userListOutputSchema,
+      annotations: { readOnlyHint: true }
     },
     {
-      name: "user.suspend",
-      description: "Suspend an existing user account.",
+      name: "user.create",
+      title: "Create user",
+      description: "Create a directory user in the active environment. If no populationId is given, the environment's first population is used.",
       inputSchema: {
         type: "object",
         properties: {
-          userId: { type: "string" },
-          reason: { type: "string" }
+          username: { type: "string", description: "Unique username (required)." },
+          email: { type: "string" },
+          givenName: { type: "string" },
+          familyName: { type: "string" },
+          populationId: {
+            type: "string",
+            description: "Population ID to place the user in. Omit to use the environment's first population."
+          }
         },
-        required: ["userId", "reason"],
+        required: ["username"],
         additionalProperties: false
       },
-      annotations: {
-        readOnlyHint: false
-      }
+      annotations: { readOnlyHint: false }
+    },
+    {
+      name: "user.set_enabled",
+      title: "Enable or disable user",
+      description: "Enable or disable a user account. Disabled users cannot authenticate; pass enabled=false to lock an account out.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          userId: { type: "string", description: "User ID from user.search." },
+          enabled: { type: "boolean", description: "true to enable the account, false to disable it." }
+        },
+        required: ["userId", "enabled"],
+        additionalProperties: false
+      },
+      annotations: { readOnlyHint: false, consequentialHint: true }
     },
     {
       name: "user.reset_mfa",
-      description: "Reset multi-factor authentication for a user.",
+      title: "Reset user MFA",
+      description: "Delete all MFA devices registered to a user so they must re-enroll at their next sign-on.",
       inputSchema: {
         type: "object",
         properties: {
-          userId: { type: "string" }
+          userId: { type: "string", description: "User ID from user.search." }
         },
         required: ["userId"],
         additionalProperties: false
       },
-      annotations: {
-        readOnlyHint: false
-      }
+      annotations: { readOnlyHint: false, consequentialHint: true }
     }
   ],
-  applicationManagement: [
+  populations: [
     {
-      name: "app.create_oidc_web_app_with_scopes",
-      description:
-        "Create an OIDC Web App and assign resource scopes in one workflow. If scopes are omitted, the tool can request them via elicitation.",
+      name: "population.list",
+      title: "List populations",
+      description: "List user populations in the active environment, including user counts. A population ID can be passed to user.create.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      outputSchema: populationListOutputSchema,
+      annotations: { readOnlyHint: true }
+    },
+    {
+      name: "population.create",
+      title: "Create population",
+      description: "Create a user population in the active environment.",
       inputSchema: {
         type: "object",
         properties: {
-          appName: { type: "string" },
-          redirectUri: { type: "string" },
-          postLogoutRedirectUri: { type: "string" },
-          scopesCsv: {
+          name: { type: "string", description: "Population name." },
+          description: { type: "string" }
+        },
+        required: ["name"],
+        additionalProperties: false
+      },
+      annotations: { readOnlyHint: false }
+    }
+  ],
+  applications: [
+    {
+      name: "app.search",
+      title: "Search applications",
+      description: "Search application connections in the active environment by name, type, or protocol substring.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          search: {
             type: "string",
-            description: "Comma-separated scope names, for example: openid,profile,email"
+            description: "Case-insensitive substring matched against name, type, and protocol. Omit to list all applications."
           },
-          resourceId: { type: "string" },
+          limit: {
+            type: "number",
+            description: "Maximum applications to return (1-100). Defaults to 25."
+          }
+        },
+        additionalProperties: false
+      },
+      outputSchema: applicationListOutputSchema,
+      annotations: { readOnlyHint: true }
+    },
+    {
+      name: "app.get",
+      title: "Get application",
+      description: "Read one application's full configuration: redirect URIs, grant types, token endpoint auth method, and enabled state.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          application: {
+            type: "string",
+            description: "Application ID (preferred) or application name."
+          }
+        },
+        required: ["application"],
+        additionalProperties: false
+      },
+      annotations: { readOnlyHint: true }
+    },
+    {
+      name: "app.create_oidc_web_app",
+      title: "Create OIDC application",
+      description: "Create an OpenID Connect application and grant it scopes in one operation. Defaults to a single-page app using authorization code + PKCE with the openid, profile, and email scopes. Includes redirect URI and origin validation.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          appName: { type: "string", description: "Application display name." },
+          redirectUri: {
+            type: "string",
+            description: "Absolute redirect URI to register on the new application (must be http://localhost or https)."
+          },
+          postLogoutRedirectUri: { type: "string" },
+          appType: {
+            type: "string",
+            enum: ["SINGLE_PAGE_APP", "WEB_APP"],
+            description: "Defaults to SINGLE_PAGE_APP."
+          },
           tokenEndpointAuthMethod: {
             type: "string",
-            enum: ["NONE", "CLIENT_SECRET_BASIC", "CLIENT_SECRET_POST"]
+            enum: ["NONE", "CLIENT_SECRET_BASIC", "CLIENT_SECRET_POST"],
+            description: "Defaults to NONE for SINGLE_PAGE_APP and CLIENT_SECRET_BASIC for WEB_APP."
+          },
+          scopesCsv: {
+            type: "string",
+            description: "Comma-separated resource scope names to grant, for example: openid,profile,email. Defaults to openid,profile,email."
           }
         },
         required: ["appName", "redirectUri"],
         additionalProperties: false
       },
-      annotations: {
-        readOnlyHint: false
-      }
+      annotations: { readOnlyHint: false }
     },
     {
-      name: "app.deploy",
-      description: "Deploy a specific application version to an environment.",
+      name: "app.set_enabled",
+      title: "Enable or disable application",
+      description: "Enable or disable an application connection. Disabled applications reject new sign-on attempts.",
       inputSchema: {
         type: "object",
         properties: {
-          appName: { type: "string" },
-          version: { type: "string" },
-          targetEnv: { type: "string", enum: ["dev", "staging", "prod"] }
+          application: {
+            type: "string",
+            description: "Application ID (preferred) or application name."
+          },
+          enabled: { type: "boolean", description: "true to enable the application, false to disable it." }
         },
-        required: ["appName", "version", "targetEnv"],
+        required: ["application", "enabled"],
         additionalProperties: false
       },
-      annotations: {
-        readOnlyHint: false
-      }
-    },
-    {
-      name: "app.rollback",
-      description: "Rollback an application to the previous stable release.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          appName: { type: "string" },
-          targetEnv: { type: "string", enum: ["staging", "prod"] }
-        },
-        required: ["appName", "targetEnv"],
-        additionalProperties: false
-      },
-      annotations: {
-        readOnlyHint: false
-      }
-    },
-    {
-      name: "app.toggle_feature_flag",
-      description: "Enable or disable an application feature flag.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          appName: { type: "string" },
-          flagName: { type: "string" },
-          enabled: { type: "boolean" }
-        },
-        required: ["appName", "flagName", "enabled"],
-        additionalProperties: false
-      },
-      annotations: {
-        readOnlyHint: false
-      }
+      annotations: { readOnlyHint: false, consequentialHint: true }
     }
   ],
-  environmentManagement: [
-    {
-      name: "env.maintenance_mode",
-      description: "Enable or disable maintenance mode in an environment.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          environment: { type: "string", enum: ["dev", "staging", "prod"] },
-          enabled: { type: "boolean" }
-        },
-        required: ["environment", "enabled"],
-        additionalProperties: false
-      },
-      annotations: {
-        readOnlyHint: false
-      }
-    },
-    {
-      name: "env.rotate_secrets",
-      description: "Rotate secrets for a target environment.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          environment: { type: "string", enum: ["dev", "staging", "prod"] },
-          scope: { type: "string", enum: ["database", "api", "all"] }
-        },
-        required: ["environment", "scope"],
-        additionalProperties: false
-      },
-      annotations: {
-        readOnlyHint: false
-      }
-    },
-    {
-      name: "env.scale_cluster",
-      description: "Adjust cluster node count for an environment.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          environment: { type: "string", enum: ["dev", "staging", "prod"] },
-          nodeCount: { type: "number", minimum: 1, maximum: 50 }
-        },
-        required: ["environment", "nodeCount"],
-        additionalProperties: false
-      },
-      annotations: {
-        readOnlyHint: false
-      }
-    }
-  ]
+  environments: ENVIRONMENT_TOOL_TEMPLATES
 };
 
-function nowStamp() {
-  return new Date().toLocaleTimeString();
-}
+const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL];
 
-function textResult(message, data) {
-  return {
-    ok: true,
-    message,
-    data
-  };
-}
+// PingOne sidebar structure: Directory (Users, Populations),
+// Connections (Applications), plus org-level Environments.
+export const NAV_GROUPS = [
+  { label: "", items: [{ id: "overview", title: "Overview" }] },
+  {
+    label: "Directory",
+    items: [
+      { id: "users", title: "Users" },
+      { id: "populations", title: "Populations" }
+    ]
+  },
+  {
+    label: "Connections",
+    items: [{ id: "applications", title: "Applications" }]
+  },
+  {
+    label: "Environment",
+    items: [{ id: "environments", title: "Environments" }]
+  }
+];
 
 function findToolTemplate(name) {
-  if (name === COMMON_TOOL_TEMPLATE.name) {
-    return COMMON_TOOL_TEMPLATE;
-  }
-  if (name === SELECT_ENV_TOOL_TEMPLATE.name) {
-    return SELECT_ENV_TOOL_TEMPLATE;
+  if (ALWAYS_ON_TOOLS.some((tool) => tool.name === name)) {
+    return ALWAYS_ON_TOOLS.find((tool) => tool.name === name);
   }
   const allContextTools = Object.values(CONTEXT_TOOL_TEMPLATES).flat();
   return allContextTools.find((tool) => tool.name === name) || null;
-}
-
-export class WebMCPToolRegistry {
-  constructor({
-    getPage,
-    setPage,
-    getState,
-    setState,
-    onRegisteredSetChange,
-    getEnvironments,
-    setEnvironment,
-    createOidcWebAppWithScopes
-  }) {
-    this.getPage = getPage;
-    this.setPage = setPage;
-    this.getState = getState;
-    this.setState = setState;
-    this.onRegisteredSetChange = onRegisteredSetChange;
-    this.getEnvironments = getEnvironments;
-    this.setEnvironment = setEnvironment;
-    this.createOidcWebAppWithScopes = createOidcWebAppWithScopes;
-    this.registeredTools = new Set();
-    this.modelContext = null;
-  }
-
-  initialize() {
-    this.modelContext = navigator.modelContext || null;
-    return {
-      supported: Boolean(this.modelContext),
-      transport: "navigator.modelContext"
-    };
-  }
-
-  getDesiredTemplates() {
-    const page = this.getPage();
-    const contextual = CONTEXT_TOOL_TEMPLATES[page] || [];
-    return [...ALWAYS_ON_TOOLS, ...contextual];
-  }
-
-  listCurrentTools() {
-    return this.getDesiredTemplates();
-  }
-
-  createExecutor(toolName) {
-    return async (input = {}, client) => this.executeTool(toolName, input, client);
-  }
-
-  toWebMCPTool(template) {
-    return {
-      name: template.name,
-      description: template.description,
-      inputSchema: template.inputSchema,
-      annotations: template.annotations,
-      execute: this.createExecutor(template.name)
-    };
-  }
-
-  notifyRegisteredSetChange() {
-    if (typeof this.onRegisteredSetChange === "function") {
-      this.onRegisteredSetChange(Array.from(this.registeredTools.values()).sort());
-    }
-  }
-
-  syncToolsForCurrentPage() {
-    if (!this.modelContext) {
-      return;
-    }
-
-    const desired = this.getDesiredTemplates();
-    const desiredNames = new Set(desired.map((tool) => tool.name));
-
-    for (const existing of this.registeredTools) {
-      if (desiredNames.has(existing)) {
-        continue;
-      }
-      try {
-        this.modelContext.unregisterTool(existing);
-      } catch (_error) {
-        // Ignore tool drift if browser-side state was changed externally.
-      }
-      this.registeredTools.delete(existing);
-    }
-
-    for (const template of desired) {
-      if (this.registeredTools.has(template.name)) {
-        continue;
-      }
-
-      const webTool = this.toWebMCPTool(template);
-      try {
-        this.modelContext.registerTool(webTool);
-        this.registeredTools.add(template.name);
-      } catch (_error) {
-        // Recover from duplicate state by best-effort unregister/re-register.
-        try {
-          this.modelContext.unregisterTool(template.name);
-          this.modelContext.registerTool(webTool);
-          this.registeredTools.add(template.name);
-        } catch (_secondError) {
-          // Keep app running even if host browser rejects a registration.
-        }
-      }
-    }
-
-    this.notifyRegisteredSetChange();
-  }
-
-  async executeTool(name, args = {}, client = null) {
-    if (name === COMMON_TOOL_TEMPLATE.name) {
-      if (!Object.prototype.hasOwnProperty.call(PAGES, args.page)) {
-        throw new Error(`Unknown page: ${args.page}`);
-      }
-      this.setPage(args.page);
-      this.syncToolsForCurrentPage();
-      return textResult("Navigation complete", { page: args.page, at: nowStamp() });
-    }
-
-    if (name === SELECT_ENV_TOOL_TEMPLATE.name) {
-      const environments = this.getEnvironments ? this.getEnvironments() : [];
-      const needle = String(args.name || "").toLowerCase().trim();
-      // Try exact match first, then starts-with, then contains
-      const match =
-        environments.find((e) => e.name.toLowerCase() === needle) ||
-        environments.find((e) => e.name.toLowerCase().startsWith(needle)) ||
-        environments.find((e) => e.name.toLowerCase().includes(needle));
-      if (!match) {
-        const names = environments.map((e) => e.name).join(", ");
-        return {
-          ok: false,
-          message: `No environment matching "${args.name}".`,
-          available: names || "No environments loaded yet."
-        };
-      }
-      this.setEnvironment(match.id);
-      return textResult("Environment switched", { id: match.id, name: match.name, at: nowStamp() });
-    }
-
-    const page = this.getPage();
-    const currentPageToolNames = (CONTEXT_TOOL_TEMPLATES[page] || []).map((tool) => tool.name);
-    if (!currentPageToolNames.includes(name)) {
-      throw new Error(`Tool '${name}' is unavailable on page '${page}'.`);
-    }
-
-    const state = this.getState();
-    switch (name) {
-      case "app.create_oidc_web_app_with_scopes": {
-        if (typeof this.createOidcWebAppWithScopes !== "function") {
-          throw new Error("OIDC app workflow is not configured in this console.");
-        }
-        return this.createOidcWebAppWithScopes(args, client);
-      }
-      case "user.create": {
-        const id = `u-${Date.now().toString(36).slice(-5)}`;
-        state.users.push({ id, name: args.name, role: args.role, status: "active" });
-        this.setState(state);
-        return textResult("User created", { id, ...args, at: nowStamp() });
-      }
-      case "user.suspend": {
-        const user = state.users.find((u) => u.id === args.userId);
-        if (!user) {
-          throw new Error(`User '${args.userId}' not found.`);
-        }
-        user.status = "suspended";
-        user.suspensionReason = args.reason;
-        this.setState(state);
-        return textResult("User suspended", { userId: args.userId, reason: args.reason, at: nowStamp() });
-      }
-      case "user.reset_mfa": {
-        return textResult("MFA reset issued", { userId: args.userId, at: nowStamp() });
-      }
-      case "app.deploy": {
-        state.deployments.unshift({
-          appName: args.appName,
-          version: args.version,
-          targetEnv: args.targetEnv,
-          status: "deployed",
-          at: nowStamp()
-        });
-        this.setState(state);
-        return textResult("Deployment completed", args);
-      }
-      case "app.rollback": {
-        state.deployments.unshift({
-          appName: args.appName,
-          version: "previous-stable",
-          targetEnv: args.targetEnv,
-          status: "rolled back",
-          at: nowStamp()
-        });
-        this.setState(state);
-        return textResult("Rollback completed", args);
-      }
-      case "app.toggle_feature_flag": {
-        state.flags[`${args.appName}:${args.flagName}`] = args.enabled;
-        this.setState(state);
-        return textResult("Feature flag updated", args);
-      }
-      case "env.maintenance_mode": {
-        state.environments[args.environment].maintenance = args.enabled;
-        this.setState(state);
-        return textResult("Maintenance mode changed", args);
-      }
-      case "env.rotate_secrets": {
-        state.environments[args.environment].lastSecretRotation = nowStamp();
-        this.setState(state);
-        return textResult("Secrets rotated", args);
-      }
-      case "env.scale_cluster": {
-        state.environments[args.environment].nodes = Number(args.nodeCount);
-        this.setState(state);
-        return textResult("Cluster scaled", args);
-      }
-      default:
-        throw new Error(`Tool '${name}' not implemented.`);
-    }
-  }
-
-  async invokeToolForDemo(name, args = {}) {
-    const template = findToolTemplate(name);
-    if (!template) {
-      throw new Error(`Unknown tool '${name}'.`);
-    }
-
-    const webTool = this.toWebMCPTool(template);
-    return webTool.execute(args, {
-      requestUserInteraction: async (callback) => callback()
-    });
-  }
 }
 
 export function pageLabel(pageId) {
   return PAGES[pageId] || "Unknown";
 }
 
-export const NAV_ITEMS = [
-  {
-    id: "console",
-    title: "Console",
-    options: ["Overview", "Activity"]
-  },
-  {
-    id: "userManagement",
-    title: "User Management",
-    options: ["Users", "Roles", "Sessions"]
-  },
-  {
-    id: "applicationManagement",
-    title: "Application Management",
-    options: ["Deployments", "Feature Flags", "Pipelines"]
-  },
-  {
-    id: "environmentManagement",
-    title: "Environment Management",
-    options: ["Clusters", "Secrets", "Maintenance"]
+export class WebMCPToolRegistry {
+  constructor({ getPage, setPage, getEnvironments, setEnvironment, toolHandlers, onRegisteredSetChange }) {
+    this.getPage = getPage;
+    this.setPage = setPage;
+    this.getEnvironments = getEnvironments;
+    this.setEnvironment = setEnvironment;
+    this.toolHandlers = toolHandlers || {};
+    this.onRegisteredSetChange = onRegisteredSetChange;
+    this.modelContext = null;
+    this.alwaysOnController = null;
+    this.alwaysOnRegistered = [];
+    this.pageToolsController = null;
+    this.registeredTools = [];
   }
-];
+
+  initialize() {
+    this.modelContext =
+      typeof document !== "undefined" && "modelContext" in document
+        ? document.modelContext
+        : null;
+    return {
+      supported: Boolean(this.modelContext),
+      transport: "document.modelContext"
+    };
+  }
+
+  getDesiredTemplates() {
+    const page = this.getPage();
+    return [...ALWAYS_ON_TOOLS, ...(CONTEXT_TOOL_TEMPLATES[page] || [])];
+  }
+
+  listCurrentTools() {
+    return this.getDesiredTemplates();
+  }
+
+  toWebMCPTool(template) {
+    return {
+      name: template.name,
+      title: template.title,
+      description: template.description,
+      inputSchema: template.inputSchema,
+      ...(template.outputSchema ? { outputSchema: template.outputSchema } : {}),
+      annotations: template.annotations,
+      execute: (input = {}, { signal } = {}) => this.executeTool(template.name, input, signal)
+    };
+  }
+
+  notifyRegisteredSetChange() {
+    if (typeof this.onRegisteredSetChange === "function") {
+      this.onRegisteredSetChange([...this.registeredTools].sort());
+    }
+  }
+
+  async registerSet(templates, controller) {
+    const results = await Promise.allSettled(
+      templates.map((template) =>
+        this.modelContext.registerTool(this.toWebMCPTool(template), {
+          signal: controller.signal
+        })
+      )
+    );
+    // Duplicate names reject with InvalidStateError; keep only registrations
+    // that actually took effect.
+    return results
+      .map((result, index) => (result.status === "fulfilled" ? templates[index].name : null))
+      .filter(Boolean);
+  }
+
+  // Always-on tools live on one long-lived controller; page tools are managed
+  // separately so page navigation only re-registers the page's own set.
+  async registerAll() {
+    if (!this.modelContext) {
+      return;
+    }
+    this.alwaysOnController?.abort();
+    this.alwaysOnController = new AbortController();
+    const registration = this.registerSet(ALWAYS_ON_TOOLS, this.alwaysOnController);
+    this.modelContext.waitForToolsUntil?.(registration);
+    this.alwaysOnRegistered = await registration;
+    await this.syncToolsForCurrentPage();
+  }
+
+  // Page-scoped tools: abort the previous controller (which unregisters those
+  // tools per the spec), then register the new page's tools on a fresh signal.
+  async syncToolsForCurrentPage() {
+    if (!this.modelContext) {
+      return;
+    }
+    this.pageToolsController?.abort();
+    await Promise.resolve(); // let abort-driven unregistration run before re-registering names
+    const controller = new AbortController();
+    this.pageToolsController = controller;
+
+    const templates = CONTEXT_TOOL_TEMPLATES[this.getPage()] || [];
+    const registration = this.registerSet(templates, controller);
+    this.modelContext.waitForToolsUntil?.(registration);
+    const pageToolNames = await registration;
+
+    this.registeredTools = [...this.alwaysOnRegistered, ...pageToolNames];
+    this.notifyRegisteredSetChange();
+  }
+
+  // Called on sign-out so no tools remain visible while unauthenticated.
+  unregisterAll() {
+    this.alwaysOnController?.abort();
+    this.pageToolsController?.abort();
+    this.alwaysOnController = null;
+    this.pageToolsController = null;
+    this.alwaysOnRegistered = [];
+    this.registeredTools = [];
+    this.notifyRegisteredSetChange();
+  }
+
+  async executeTool(name, args = {}, signal = undefined) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Tool execution aborted", "AbortError");
+    }
+    try {
+      return await this.runTool(name, args, signal);
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") {
+        // Cancellation is reported as a rejection, not a payload.
+        throw error;
+      }
+      // Expected failures (bad input, API 4xx) come back as data so the agent
+      // can read and react to the message.
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async runTool(name, args, signal) {
+    if (name === OPEN_PAGE_TOOL.name) {
+      return this.runOpenPage(args);
+    }
+    if (name === SELECT_ENVIRONMENT_TOOL.name) {
+      return this.runSelectEnvironment(args);
+    }
+
+    const page = this.getPage();
+    const onCurrentPage = (CONTEXT_TOOL_TEMPLATES[page] || []).some((template) => template.name === name);
+    if (!onCurrentPage) {
+      const ownerPages = Object.keys(CONTEXT_TOOL_TEMPLATES).filter((key) =>
+        CONTEXT_TOOL_TEMPLATES[key].some((template) => template.name === name)
+      );
+      return {
+        ok: false,
+        error: ownerPages.length
+          ? `Tool '${name}' is scoped to the ${ownerPages.map(pageLabel).join(" / ")} page. Call console.open_page with page='${ownerPages[0]}' first.`
+          : `Tool '${name}' is not available in this console.`
+      };
+    }
+
+    const handler = this.toolHandlers[name];
+    if (typeof handler !== "function") {
+      return { ok: false, error: `Tool '${name}' has no handler in this console.` };
+    }
+    return handler(args, signal);
+  }
+
+  runOpenPage(args) {
+    const page = String(args.page || "");
+    if (!Object.prototype.hasOwnProperty.call(PAGES, page)) {
+      return {
+        ok: false,
+        error: `Unknown page '${args.page}'. Valid pages: ${Object.keys(PAGES).join(", ")}.`
+      };
+    }
+    this.setPage(page);
+    const navigation = this.syncToolsForCurrentPage();
+    this.modelContext?.waitForToolsUntil?.(navigation);
+    return {
+      ok: true,
+      message: `Opened ${pageLabel(page)}.`,
+      data: {
+        page,
+        tools: (CONTEXT_TOOL_TEMPLATES[page] || []).map((tool) => tool.name)
+      }
+    };
+  }
+
+  runSelectEnvironment(args) {
+    const environments = this.getEnvironments ? this.getEnvironments() : [];
+    const needle = String(args.environment || "").trim().toLowerCase();
+    if (!needle) {
+      return {
+        ok: false,
+        error: "Pass an environment ID or name.",
+        available: environments.map((e) => e.name)
+      };
+    }
+    const match =
+      environments.find((e) => String(e.id).toLowerCase() === needle) ||
+      environments.find((e) => String(e.name).toLowerCase() === needle) ||
+      environments.find((e) => String(e.name).toLowerCase().startsWith(needle)) ||
+      environments.find((e) => String(e.name).toLowerCase().includes(needle));
+    if (!match) {
+      return {
+        ok: false,
+        error: `No environment matching '${args.environment}'.`,
+        available: environments.map((e) => e.name)
+      };
+    }
+    this.setEnvironment(match.id);
+    return {
+      ok: true,
+      message: `Active environment is now ${match.name}.`,
+      data: { id: match.id, name: match.name, type: match.type }
+    };
+  }
+
+  // In-page demo runner: calls the same executor the agent would get.
+  async invokeToolForDemo(name, args = {}) {
+    if (!findToolTemplate(name)) {
+      return { ok: false, error: `Unknown tool '${name}'.` };
+    }
+    return this.executeTool(name, args);
+  }
+}

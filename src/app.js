@@ -1,4 +1,4 @@
-import { NAV_ITEMS, WebMCPToolRegistry, pageLabel } from "./webmcp-runtime.js";
+import { NAV_GROUPS, WebMCPToolRegistry, pageLabel } from "./webmcp-runtime.js";
 import { createP1Workflows } from "./workflows/p1-workflows.js";
 import { attachEvents } from "./controllers/attach-events.js";
 import { createViews } from "./views/console-views.js";
@@ -14,7 +14,7 @@ import {
 } from "./pingone-oidc.js";
 
 const state = {
-  activePage: "console",
+  activePage: "overview",
   auth: {
     config: loadOidcConfig(),
     session: loadOidcSession(),
@@ -32,26 +32,10 @@ const state = {
     envsError: "",
     users: null,
     applications: null,
+    populations: null,
     dataLoading: false
   },
-  data: {
-    users: [
-      { id: "u-1001", name: "Alice", role: "admin", status: "active" },
-      { id: "u-1002", name: "Ben", role: "operator", status: "active" }
-    ],
-    deployments: [
-      { appName: "Portal", version: "v2.4.0", targetEnv: "prod", status: "deployed", at: "09:05:12" }
-    ],
-    flags: {
-      "Portal:betaDashboard": true
-    },
-    environments: {
-      dev: { maintenance: false, nodes: 2, lastSecretRotation: "08:17:22" },
-      staging: { maintenance: false, nodes: 4, lastSecretRotation: "08:45:09" },
-      prod: { maintenance: false, nodes: 8, lastSecretRotation: "07:53:14" }
-    },
-    activity: []
-  }
+  activity: []
 };
 
 const app = document.querySelector("#app");
@@ -64,8 +48,8 @@ function saveLastEnvId(envId) {
 }
 
 function addActivity(entry) {
-  state.data.activity.unshift({ ...entry, at: new Date().toLocaleTimeString() });
-  state.data.activity = state.data.activity.slice(0, 12);
+  state.activity.unshift({ ...entry, at: new Date().toLocaleTimeString() });
+  state.activity = state.activity.slice(0, 12);
 }
 
 const workflows = createP1Workflows({
@@ -81,38 +65,33 @@ const registry = new WebMCPToolRegistry({
     state.activePage = page;
     render();
   },
-  getState: () => structuredClone(state.data),
-  setState: (next) => {
-    state.data = next;
-    render();
-  },
-  onRegisteredSetChange: (names) => {
-    state.webmcp.registeredTools = names;
-    render();
-  },
   getEnvironments: () => state.p1.environments,
   setEnvironment: (envId) => {
     state.p1.selectedEnvId = envId;
     saveLastEnvId(envId);
     state.p1.users = null;
     state.p1.applications = null;
+    state.p1.populations = null;
     render();
     workflows.loadEnvData();
   },
-  createOidcWebAppWithScopes: workflows.runCreateOidcWebAppWithScopes
+  toolHandlers: workflows.toolHandlers,
+  onRegisteredSetChange: (names) => {
+    state.webmcp.registeredTools = names;
+    render();
+  }
 });
 
 const views = createViews({
   state,
   registry,
-  navItems: NAV_ITEMS,
+  navGroups: NAV_GROUPS,
   pageLabel,
   getPreferredUsername,
   getAuthzEndpoint
 });
 
 state.webmcp.supported = registry.initialize().supported;
-registry.syncToolsForCurrentPage();
 
 function render() {
   const isAuthenticated = Boolean(state.auth.session);
@@ -164,6 +143,9 @@ async function bootstrap() {
 
   if (state.auth.session) {
     await workflows.loadEnvironments();
+    // Register WebMCP tools only once the user is authenticated and the
+    // environment list is loaded, so the agent sees a ready console.
+    await registry.registerAll();
   }
 
   render();

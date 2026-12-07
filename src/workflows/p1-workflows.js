@@ -1,14 +1,25 @@
 import {
   createApplicationGrant,
+  createEnvironment,
   createOidcWebApp,
+  createPopulation,
+  createUser,
+  deleteUserDevice,
+  getApplication,
+  listPopulations,
+  listUserDevices,
   readAllApplications,
   readAllEnvironments,
   readAllResources,
   readAllUsers,
   readResourceScopes,
-  readUserById
+  readUserById,
+  setUserEnabled,
+  updateApplication
 } from "../pingone-api.js";
 import { fetchUserInfo, getSubjectClaim, saveOidcSession } from "../pingone-oidc.js";
+
+const DEFAULT_SCOPES = ["openid", "profile", "email"];
 
 function parseScopesCsv(value) {
   return String(value || "")
@@ -21,19 +32,120 @@ function normalizeName(value) {
   return String(value || "").trim().toLowerCase();
 }
 
-async function promptForScopes(client) {
-  if (!client || typeof client.requestUserInteraction !== "function") {
-    return [];
-  }
+function clampLimit(value, fallback = 25, max = 100) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.floor(n), 1), max);
+}
 
-  const response = await client.requestUserInteraction(async () => {
-    const answer = window.prompt("Enter scopes (comma separated)", "openid,profile,email");
-    return answer || "";
-  });
-  return parseScopesCsv(response);
+function matchesSearch(fields, needle) {
+  if (!needle) return true;
+  const n = needle.toLowerCase();
+  return fields.some((field) => String(field || "").toLowerCase().includes(n));
+}
+
+// Trim tool results to the fields an agent needs — PingOne objects are large
+// HAL documents and dumping them in full wastes context.
+function trimUser(user) {
+  return {
+    id: user.id,
+    username: user.username ?? "",
+    email: user.email ?? "",
+    name: [user.name?.given, user.name?.family].filter(Boolean).join(" "),
+    enabled: Boolean(user.enabled),
+    lifecycle: user.lifecycle?.status ?? "",
+    createdAt: user.createdAt ?? ""
+  };
+}
+
+function trimApplication(app) {
+  return {
+    id: app.id,
+    name: app.name,
+    type: app.type,
+    protocol: app.protocol,
+    enabled: Boolean(app.enabled),
+    createdAt: app.createdAt ?? ""
+  };
+}
+
+function trimApplicationDetail(app) {
+  return {
+    ...trimApplication(app),
+    grantTypes: app.grantTypes ?? [],
+    responseTypes: app.responseTypes ?? [],
+    redirectUris: app.redirectUris ?? [],
+    postLogoutRedirectUris: app.postLogoutRedirectUris ?? [],
+    tokenEndpointAuthMethod: app.tokenEndpointAuthMethod ?? "",
+    pkceEnforcement: app.pkceEnforcement ?? "",
+    updatedAt: app.updatedAt ?? ""
+  };
+}
+
+function trimPopulation(population) {
+  return {
+    id: population.id,
+    name: population.name,
+    userCount: population.userCount ?? 0,
+    createdAt: population.createdAt ?? ""
+  };
+}
+
+function trimEnvironment(env) {
+  return {
+    id: env.id,
+    name: env.name,
+    description: env.description ?? "",
+    type: env.type,
+    region: env.region ?? "",
+    createdAt: env.createdAt ?? ""
+  };
+}
+
+function parseAbsoluteRedirectUri(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) {
+      return { ok: true };
+    }
+    if (url.protocol === "https:") {
+      return { ok: true };
+    }
+    return { ok: false, error: "redirectUri must be an https:// URI (or http://localhost for local development)." };
+  } catch (_error) {
+    return { ok: false, error: "redirectUri must be a valid absolute URI." };
+  }
+}
+
+// Resolve an application by ID (exact) or name (exact, then prefix, then substring).
+function resolveApplication(applications, needle) {
+  return (
+    applications.find((a) => String(a.id).toLowerCase() === needle) ||
+    applications.find((a) => String(a.name).toLowerCase() === needle) ||
+    applications.find((a) => String(a.name).toLowerCase().startsWith(needle)) ||
+    applications.find((a) => String(a.name).toLowerCase().includes(needle))
+  );
 }
 
 export function createP1Workflows({ state, render, addActivity, saveLastEnvId }) {
+  function requireSession() {
+    if (!state.auth.session?.accessToken) {
+      return { ok: false, error: "No access token available. Sign in again." };
+    }
+    return null;
+  }
+
+  function requireEnvironment() {
+    if (!state.p1.selectedEnvId) {
+      return { ok: false, error: "No active environment. Call console.select_environment first." };
+    }
+    return null;
+  }
+
+  function credential() {
+    return { token: state.auth.session.accessToken, envId: state.p1.selectedEnvId };
+  }
+
   async function loadEnvData() {
     const { session } = state.auth;
     const envId = state.p1.selectedEnvId;
@@ -44,9 +156,10 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     state.p1.dataLoading = true;
     render();
 
-    const [usersResult, appsResult] = await Promise.allSettled([
+    const [usersResult, appsResult, populationsResult] = await Promise.allSettled([
       readAllUsers(session.accessToken, envId),
-      readAllApplications(session.accessToken, envId)
+      readAllApplications(session.accessToken, envId),
+      listPopulations(session.accessToken, envId)
     ]);
 
     if (usersResult.status === "fulfilled") {
@@ -58,6 +171,11 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
       state.p1.applications = appsResult.value;
     } else {
       addActivity({ tool: "pingone.applications", result: `Error: ${appsResult.reason?.message}` });
+    }
+    if (populationsResult.status === "fulfilled") {
+      state.p1.populations = populationsResult.value;
+    } else {
+      addActivity({ tool: "pingone.populations", result: `Error: ${populationsResult.reason?.message}` });
     }
 
     state.p1.dataLoading = false;
@@ -139,44 +257,220 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     }
   }
 
-  async function runCreateOidcWebAppWithScopes(args, client) {
-    const session = state.auth.session;
-    if (!session?.accessToken) {
-      return { ok: false, message: "No access token available. Please sign in again." };
+  // ---- Tool handlers ----
+  // All handlers return structured results ({ ok, message, data }) and never
+  // throw on expected failures. Errors are returned as { ok: false, error } so
+  // the agent can read them.
+
+  async function userSearch(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+    const users = await readAllUsers(token, envId, { signal, limit: 100 });
+    const needle = String(args.search || "").trim();
+    const limit = clampLimit(args.limit, 25);
+    const matches = users.filter((u) =>
+      matchesSearch([u.username, u.email, u.name?.given, u.name?.family], needle)
+    );
+    return {
+      ok: true,
+      message: `${matches.length} user(s) matched${matches.length > limit ? `; showing first ${limit}` : ""}.`,
+      count: Math.min(matches.length, limit),
+      users: matches.slice(0, limit).map(trimUser)
+    };
+  }
+
+  async function userCreate(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const username = String(args.username || "").trim();
+    if (!username) {
+      return { ok: false, error: "username is required." };
     }
 
-    const envId = state.p1.selectedEnvId;
-    if (!envId) {
-      return { ok: false, message: "No active environment selected." };
+    // PingOne requires population.id on create; fall back to the first
+    // population when the caller doesn't pick one.
+    let populationId = String(args.populationId || "").trim();
+    if (!populationId) {
+      const populations = await listPopulations(token, envId, { signal });
+      populationId = populations[0]?.id;
+      if (!populationId) {
+        return { ok: false, error: "No populations exist in this environment. Use population.create first." };
+      }
     }
 
-    let requestedScopes = parseScopesCsv(args.scopesCsv);
-    if (requestedScopes.length === 0) {
-      requestedScopes = await promptForScopes(client);
-    }
-    if (requestedScopes.length === 0) {
-      return { ok: false, message: "Scope list is required to configure application grants." };
+    const payload = { username, population: { id: populationId } };
+    const email = String(args.email || "").trim();
+    if (email) payload.email = email;
+    const given = String(args.givenName || "").trim();
+    const family = String(args.familyName || "").trim();
+    if (given || family) {
+      payload.name = { ...(given ? { given } : {}), ...(family ? { family } : {}) };
     }
 
-    const resourceList = await readAllResources(session.accessToken, envId, { expandScopes: true });
+    const created = await createUser(token, envId, payload, { signal });
+    await loadEnvData();
+    const message = `Created user ${created.username}.`;
+    addActivity({ tool: "user.create", result: message });
+    return { ok: true, message, data: { id: created.id, username: created.username, populationId } };
+  }
+
+  async function userSetEnabled(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const userId = String(args.userId || "").trim();
+    if (!userId) {
+      return { ok: false, error: "userId is required. Find it with user.search." };
+    }
+    const enabled = Boolean(args.enabled);
+    await setUserEnabled(token, envId, userId, enabled, { signal });
+    await loadEnvData();
+    const message = `User ${userId} ${enabled ? "enabled" : "disabled"}.`;
+    addActivity({ tool: "user.set_enabled", result: message });
+    return { ok: true, message, data: { userId, enabled } };
+  }
+
+  async function userResetMfa(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const userId = String(args.userId || "").trim();
+    if (!userId) {
+      return { ok: false, error: "userId is required. Find it with user.search." };
+    }
+
+    const devices = await listUserDevices(token, envId, userId, { signal });
+    if (devices.length === 0) {
+      return { ok: true, message: "User has no MFA devices registered.", data: { userId, deletedDevices: [] } };
+    }
+
+    // PingOne has no bulk delete: devices are removed one by one.
+    const deletedDevices = [];
+    for (const device of devices) {
+      await deleteUserDevice(token, envId, userId, device.id, { signal });
+      deletedDevices.push({ id: device.id, type: device.type });
+    }
+
+    const message = `Deleted ${deletedDevices.length} MFA device(s); the user must re-enroll at next sign-on.`;
+    addActivity({ tool: "user.reset_mfa", result: message });
+    return { ok: true, message, data: { userId, deletedDevices } };
+  }
+
+  async function populationList(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+    const populations = await listPopulations(token, envId, { signal });
+    state.p1.populations = populations;
+    render();
+    return {
+      ok: true,
+      message: `${populations.length} population(s) in this environment.`,
+      count: populations.length,
+      populations: populations.map(trimPopulation)
+    };
+  }
+
+  async function populationCreate(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const name = String(args.name || "").trim();
+    if (!name) {
+      return { ok: false, error: "name is required." };
+    }
+    const payload = { name };
+    const description = String(args.description || "").trim();
+    if (description) payload.description = description;
+
+    const created = await createPopulation(token, envId, payload, { signal });
+    await loadEnvData();
+    const message = `Created population ${created.name}.`;
+    addActivity({ tool: "population.create", result: message });
+    return { ok: true, message, data: { id: created.id, name: created.name } };
+  }
+
+  async function appSearch(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+    const apps = await readAllApplications(token, envId, { signal, limit: 100 });
+    const needle = String(args.search || "").trim();
+    const limit = clampLimit(args.limit, 25);
+    const matches = apps.filter((a) => matchesSearch([a.name, a.type, a.protocol], needle));
+    return {
+      ok: true,
+      message: `${matches.length} application(s) matched${matches.length > limit ? `; showing first ${limit}` : ""}.`,
+      count: Math.min(matches.length, limit),
+      applications: matches.slice(0, limit).map(trimApplication)
+    };
+  }
+
+  async function appGet(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const needle = normalizeName(args.application);
+    if (!needle) {
+      return { ok: false, error: "Pass an application ID or name." };
+    }
+    const apps = await readAllApplications(token, envId, { signal, limit: 100 });
+    const summary = resolveApplication(apps, needle);
+    if (!summary) {
+      return {
+        ok: false,
+        error: `No application matching '${args.application}'.`,
+        available: apps.map((a) => a.name)
+      };
+    }
+    const app = await getApplication(token, envId, summary.id, { signal });
+    return { ok: true, message: `Application ${app.name}.`, data: trimApplicationDetail(app) };
+  }
+
+  async function appCreateOidcWebApp(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const appName = String(args.appName || "").trim();
+    const redirectUri = String(args.redirectUri || "").trim();
+    if (!appName || !redirectUri) {
+      return { ok: false, error: "appName and redirectUri are required." };
+    }
+    const uriCheck = parseAbsoluteRedirectUri(redirectUri);
+    if (!uriCheck.ok) {
+      return { ok: false, error: uriCheck.error };
+    }
+
+    const appType = args.appType || "SINGLE_PAGE_APP";
+    const tokenEndpointAuthMethod =
+      args.tokenEndpointAuthMethod ||
+      (appType === "SINGLE_PAGE_APP" ? "NONE" : "CLIENT_SECRET_BASIC");
+
+    const parsedScopes = parseScopesCsv(args.scopesCsv);
+    const requestedScopes = parsedScopes.length > 0 ? parsedScopes : DEFAULT_SCOPES;
+
+    const resourceList = await readAllResources(token, envId, { expandScopes: true, signal });
     if (resourceList.length === 0) {
-      return { ok: false, message: "No resources found in selected environment." };
+      return { ok: false, error: "No resources found in the selected environment." };
     }
 
-    let resource = null;
-    if (args.resourceId) {
-      resource = resourceList.find((r) => r.id === args.resourceId) || null;
-    }
-    if (!resource) {
-      resource =
-        resourceList.find((r) => normalizeName(r.name) === "openid") ||
-        resourceList.find((r) => normalizeName(r.type).includes("openid")) ||
-        resourceList[0];
-    }
+    // Prefer the built-in OpenID resource, whose scopes are openid/profile/email.
+    const resource =
+      resourceList.find((r) => normalizeName(r.name) === "openid") ||
+      resourceList.find((r) => normalizeName(r.type).includes("openid")) ||
+      resourceList[0];
 
     const scopes = Array.isArray(resource?._embedded?.scopes)
       ? resource._embedded.scopes
-      : await readResourceScopes(session.accessToken, envId, resource.id);
+      : await readResourceScopes(token, envId, resource.id, { signal });
 
     const resolvedScopeObjects = [];
     const missingScopes = [];
@@ -196,45 +490,45 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     if (resolvedScopeObjects.length === 0) {
       return {
         ok: false,
-        message: "None of the requested scopes were found for the selected resource.",
-        missingScopes,
+        error: "None of the requested scopes were found for the selected resource.",
         availableScopes: scopes.map((s) => s.name)
       };
     }
 
     const payload = {
       enabled: true,
-      name: String(args.appName || "").trim(),
-      type: "WEB_APP",
+      name: appName,
+      type: appType,
       protocol: "OPENID_CONNECT",
       grantTypes: ["AUTHORIZATION_CODE"],
       responseTypes: ["CODE"],
-      redirectUris: [String(args.redirectUri || "").trim()],
-      postLogoutRedirectUris: [String(args.postLogoutRedirectUri || args.redirectUri || "").trim()],
-      tokenEndpointAuthMethod: args.tokenEndpointAuthMethod || "CLIENT_SECRET_BASIC"
+      redirectUris: [redirectUri],
+      postLogoutRedirectUris: [String(args.postLogoutRedirectUri || redirectUri).trim()],
+      tokenEndpointAuthMethod,
+      pkceEnforcement: appType === "SINGLE_PAGE_APP" ? "S256_REQUIRED" : "OPTIONAL"
     };
 
-    const createdApp = await createOidcWebApp(session.accessToken, envId, payload);
+    const createdApp = await createOidcWebApp(token, envId, payload, { signal });
     const grant = await createApplicationGrant(
-      session.accessToken,
+      token,
       envId,
       createdApp.id,
       resource.id,
-      resolvedScopeObjects.map((s) => s.id)
+      resolvedScopeObjects.map((s) => s.id),
+      { signal }
     );
 
     await loadEnvData();
-    addActivity({
-      tool: "app.create_oidc_web_app_with_scopes",
-      result: `Created ${createdApp.name} with scopes: ${resolvedScopeObjects.map((s) => s.name).join(", ")}`
-    });
+    const message = `Created ${createdApp.name} (${appType}) with scopes: ${resolvedScopeObjects.map((s) => s.name).join(", ")}.`;
+    addActivity({ tool: "app.create_oidc_web_app", result: message });
 
     return {
       ok: true,
-      message: "OIDC web app created and scopes granted.",
+      message,
       data: {
         appId: createdApp.id,
         appName: createdApp.name,
+        appType,
         environmentId: envId,
         resourceId: resource.id,
         grantId: grant.id,
@@ -244,10 +538,92 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     };
   }
 
+  async function appSetEnabled(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const enabled = Boolean(args.enabled);
+    const needle = normalizeName(args.application);
+    if (!needle) {
+      return { ok: false, error: "Pass an application ID or name." };
+    }
+    const apps = await readAllApplications(token, envId, { signal, limit: 100 });
+    const summary = resolveApplication(apps, needle);
+    if (!summary) {
+      return {
+        ok: false,
+        error: `No application matching '${args.application}'.`,
+        available: apps.map((a) => a.name)
+      };
+    }
+    const updated = await updateApplication(token, envId, summary.id, { enabled }, { signal });
+    await loadEnvData();
+    const message = `Application ${summary.name} ${enabled ? "enabled" : "disabled"}.`;
+    addActivity({ tool: "app.set_enabled", result: message });
+    return { ok: true, message, data: { id: summary.id, name: summary.name, enabled: updated.enabled ?? enabled } };
+  }
+
+  async function envList(args, signal) {
+    const guard = requireSession();
+    if (guard) return guard;
+    const token = state.auth.session.accessToken;
+    const envs = await readAllEnvironments(token, { signal });
+    state.p1.environments = envs;
+    render();
+    return {
+      ok: true,
+      message: `${envs.length} environment(s) in this organization.`,
+      count: envs.length,
+      environments: envs.map(trimEnvironment)
+    };
+  }
+
+  async function envCreate(args, signal) {
+    const guard = requireSession();
+    if (guard) return guard;
+    const token = state.auth.session.accessToken;
+
+    const name = String(args.name || "").trim();
+    if (!name) {
+      return { ok: false, error: "name is required." };
+    }
+    const payload = {
+      name,
+      region: args.region || "NA",
+      type: args.type || "SANDBOX"
+    };
+    const description = String(args.description || "").trim();
+    if (description) payload.description = description;
+
+    const created = await createEnvironment(token, payload, { signal });
+    await loadEnvironments();
+    const message = `Created ${created.type} environment ${created.name} in region ${created.region}.`;
+    addActivity({ tool: "env.create", result: message });
+    return {
+      ok: true,
+      message,
+      data: { id: created.id, name: created.name, type: created.type, region: created.region }
+    };
+  }
+
   return {
     loadEnvData,
     loadEnvironments,
     hydrateUserIdentity,
-    runCreateOidcWebAppWithScopes
+    toolHandlers: {
+      "user.search": userSearch,
+      "user.create": userCreate,
+      "user.set_enabled": userSetEnabled,
+      "user.reset_mfa": userResetMfa,
+      "population.list": populationList,
+      "population.create": populationCreate,
+      "app.search": appSearch,
+      "app.get": appGet,
+      "app.create_oidc_web_app": appCreateOidcWebApp,
+      "app.set_enabled": appSetEnabled,
+      "env.list": envList,
+      "env.create": envCreate
+    }
   };
 }
