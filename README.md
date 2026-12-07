@@ -70,6 +70,27 @@ npm run build
 
 Tools for deployments, feature flags, rollback, cluster scaling, secret rotation, and maintenance mode from earlier versions have been removed: those are not PingOne Admin Console or PingOne API operations.
 
+## Agent sign-in with CIBA (`ciba_login`)
+
+The OIDC redirect needs this tab to navigate — which destroys a headless or ephemeral tab an agent may be driving. The `ciba_login` tool inverts that: the authorization server pushes the approval to the person's device, and the tab never navigates.
+
+- `ciba_login { email }` (signed out only) — starts a CIBA backchannel authorization through the broker (`server/`), which calls `/as/cibaAuthorization` with the confidential CIBA client. The person gets a PingOne Verify push (plus an email magic link) and approves; the agent polls `auth_status { request_id }` honoring `retry_after` until `approved`, then the session is established automatically.
+- `auth_status { request_id? }` — without `request_id`: reports the current session. With one: polls the pending ceremony (`pending` / `approved` / `denied` / `expired`).
+- While signed out, the console registers ONLY these two tools; after sign-in they're unregistered and the console tool set appears. Sign-out swaps them back.
+- Sessions established this way carry `auth_mode: "ciba"` and the CIBA client's `client_id` — distinguishable in the token from browser sign-ins.
+
+The broker holds the client secret and `auth_req_id` server-side; the tab only ever sees a random `request_id`. Run it from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`).
+
+### PingOne configuration (Administrators environment)
+
+1. **OIDC SPA client** ("WebMCP-Console - SPA") — Authorization Code + PKCE, redirect URIs for the Pages URL and localhost.
+2. **CIBA client** ("WebMCP-Console - CIBA") — confidential (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env`.
+3. **DaVinci flow** ("WebMCP-Console -- CIBA (Login)") — a CIBA-flow (Settings → CIBA Flow toggle) ending in **Return CIBA Success / Return CIBA Error** connectors: `findUser(loginHint)` → OOB start → email magic link → OOB continue → Recognize `authenticateUser` push → success/error.
+4. **DaVinci app + flow policy** ("WebMCP Console" / "WebMCP - CIBA (Login)", trigger AUTHENTICATION + CIBA) — assigned to the CIBA OIDC client's flow policy.
+5. **openid resource grant** — the CIBA client is granted `openid`, `profile`, `email` scopes.
+
+One remaining manual step: the PingOne Notifications DaVinci connector instance ("PingOne Notifications") needs a real **worker application client ID/secret** with the "Email Notification Sender" permission so the flow can email the magic link — configure it in the DaVinci connector UI.
+
 ## About a future server
 
 - This current Console is static and can run from Pages.

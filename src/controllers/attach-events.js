@@ -1,3 +1,12 @@
+import {
+  cibaStart,
+  cibaStatus,
+  cibaPickupToken,
+  toOidcSession,
+  clearPendingCibaRequestId,
+  setPendingCibaRequestId
+} from "../ciba-broker.js";
+
 function parseField(schema, value) {
   if (schema.type === "boolean") {
     return value === "true";
@@ -68,15 +77,73 @@ export function attachEvents({
     });
   }
 
+  const cibaForm = app.querySelector("form[data-ciba-form]");
+  if (cibaForm) {
+    cibaForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const email = String(new FormData(cibaForm).get("email") || "").trim();
+      if (!email) return;
+      try {
+        const start = await cibaStart(email);
+        setPendingCibaRequestId(start.request_id);
+        state.pendingCibaEmail = email;
+        state.auth.status = "";
+        addActivity({ tool: "ciba_login", result: `Backchannel auth started for ${email} (human-initiated)` });
+        render();
+        pollCibaForUi(start.request_id);
+      } catch (error) {
+        state.auth.status = `CIBA sign-in failed: ${error.message}`;
+        addActivity({ tool: "ciba_login", result: `Error: ${error.message}` });
+        render();
+      }
+    });
+  }
+
+  // UI-side CIBA polling: same broker, human-friendly completion.
+  function pollCibaForUi(requestId, attempt = 0) {
+    if (attempt > 60 || state.auth.session) return;
+    setTimeout(async () => {
+      try {
+        const status = await cibaStatus(requestId);
+        if (status.status === "approved") {
+          const token = await cibaPickupToken(requestId);
+          state.auth.session = toOidcSession(token);
+          clearPendingCibaRequestId();
+          state.pendingCibaEmail = "";
+          state.auth.status = "Login successful via push approval.";
+          addActivity({ tool: "ciba_login", result: "Approved — session established." });
+          await workflows.hydrateUserIdentity();
+          await workflows.loadEnvironments();
+          await registry.syncForAuthState();
+          render();
+          return;
+        }
+        if (status.status === "pending") {
+          pollCibaForUi(requestId, attempt + 1);
+          return;
+        }
+        clearPendingCibaRequestId();
+        state.pendingCibaEmail = "";
+        state.auth.status = `Sign-in ${status.status}.`;
+        render();
+      } catch (error) {
+        state.auth.status = `CIBA polling failed: ${error.message}`;
+        render();
+      }
+    }, 5000);
+  }
+
   const signOutButton = app.querySelector("[data-signout]");
   if (signOutButton) {
-    signOutButton.addEventListener("click", () => {
-      registry.unregisterAll();
+    signOutButton.addEventListener("click", async () => {
+      clearPendingCibaRequestId();
       clearOidcSession();
       state.auth.session = null;
       state.auth.status = "Signed out.";
       addActivity({ tool: "auth.signout", result: "Session cleared from browser storage." });
       render();
+      // Swap the registered tool set: console tools out, CIBA sign-in pair in.
+      await registry.unregisterAll();
     });
   }
 

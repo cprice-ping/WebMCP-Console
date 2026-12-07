@@ -14,6 +14,26 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      // CIBA broker location. Override with ?broker= for local dev
+      // (only same-origin or explicit localhost values are honored).
+      (function () {
+        var allowed = ["https://webmcp-consoleapi.ping-devops.com", window.location.origin, "http://localhost:3000"];
+        var param = new URLSearchParams(window.location.search).get("broker");
+        var stored = null;
+        try { stored = sessionStorage.getItem("cibaBrokerBase"); } catch (e) {}
+        var base = param || stored || "https://webmcp-consoleapi.ping-devops.com";
+        try {
+          var u = new URL(base, window.location.origin);
+          var ok = allowed.some(function (a) { return a === u.origin; });
+          if (ok) {
+            window.CIBA_BROKER_BASE = u.origin;
+            window.CIBA_PINGONE_ENV_ID = "2087f9ab-c416-45c4-92f1-22bbc894407c";
+            if (param) { try { sessionStorage.setItem("cibaBrokerBase", u.origin); } catch (e) {} }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/src/app.js"></script>
   </body>
 </html>

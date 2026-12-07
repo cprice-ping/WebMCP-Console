@@ -341,6 +341,47 @@ const CONTEXT_TOOL_TEMPLATES = {
   environments: ENVIRONMENT_TOOL_TEMPLATES
 };
 
+// Sign-in tools for agent-only contexts. The OIDC redirect needs this tab to
+// navigate; when an agent drives a headless or ephemeral tab, navigation
+// destroys it. ciba_login inverts the burden: the authorization server pushes
+// the approval to the person's device (PingOne Verify push / email magic
+// link); the tab never navigates and only polls auth_status. Both tools are
+// registered while signed OUT and unregistered once a session exists.
+const CIBA_LOGIN_TOOL = {
+  name: "ciba_login",
+  title: "CIBA sign-in (push approval)",
+  description: "Sign the user in WITHOUT navigating this tab — safe in any context, including headless automation where a redirect would destroy the tab. The authorization server pushes an approval request to the person's device (a notification they approve; an email with a link is also sent). email is REQUIRED — it identifies whose device receives the approval (ask the person in chat). After calling this, poll auth_status { request_id } until it returns approved. Only usable when signed out.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      email: {
+        type: "string",
+        description: "The person's account email address. Ask the user for it in chat; the approval request is pushed to that person's device."
+      }
+    },
+    required: ["email"],
+    additionalProperties: false
+  }
+};
+
+const AUTH_STATUS_TOOL = {
+  name: "auth_status",
+  title: "Auth status / poll CIBA approval",
+  description: "Without request_id: reports the current tab session ({ signed_in, auth_mode }). With request_id: polls a pending CIBA approval from ciba_login — returns pending (with retry_after), approved (session established), expired, or denied. Polling cadence: honor retry_after (never poll faster) — a human is acting on a device; decisions take tens of seconds. If still pending after ~2 minutes, stop polling and report that the human did not respond.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      request_id: {
+        type: "string",
+        description: "The request_id returned by ciba_login. Omit to check the tab's current session."
+      }
+    },
+    additionalProperties: false
+  }
+};
+
+const SIGNOUT_TOOLS = [CIBA_LOGIN_TOOL, AUTH_STATUS_TOOL];
+
 const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL];
 
 // PingOne sidebar structure: Directory (Users, Populations),
@@ -377,17 +418,21 @@ export function pageLabel(pageId) {
 }
 
 export class WebMCPToolRegistry {
-  constructor({ getPage, setPage, getEnvironments, setEnvironment, toolHandlers, onRegisteredSetChange }) {
+  constructor({ getPage, setPage, getEnvironments, setEnvironment, toolHandlers, signoutToolHandlers, isAuthenticated, onRegisteredSetChange }) {
     this.getPage = getPage;
     this.setPage = setPage;
     this.getEnvironments = getEnvironments;
     this.setEnvironment = setEnvironment;
     this.toolHandlers = toolHandlers || {};
+    this.signoutToolHandlers = signoutToolHandlers || {};
+    this.isAuthenticated = isAuthenticated || (() => false);
     this.onRegisteredSetChange = onRegisteredSetChange;
     this.modelContext = null;
     this.alwaysOnController = null;
     this.alwaysOnRegistered = [];
     this.pageToolsController = null;
+    this.signoutToolsController = null;
+    this.signoutToolsRegistered = [];
     this.registeredTools = [];
   }
 
@@ -404,6 +449,9 @@ export class WebMCPToolRegistry {
 
   getDesiredTemplates() {
     const page = this.getPage();
+    if (!this.isAuthenticated()) {
+      return SIGNOUT_TOOLS;
+    }
     return [...ALWAYS_ON_TOOLS, ...(CONTEXT_TOOL_TEMPLATES[page] || [])];
   }
 
@@ -446,11 +494,20 @@ export class WebMCPToolRegistry {
 
   // Always-on tools live on one long-lived controller; page tools are managed
   // separately so page navigation only re-registers the page's own set.
+  // Signed-out state exposes only the CIBA sign-in tools instead.
   async registerAll() {
     if (!this.modelContext) {
       return;
     }
     this.alwaysOnController?.abort();
+    this.pageToolsController?.abort();
+    this.alwaysOnRegistered = [];
+
+    if (!this.isAuthenticated()) {
+      await this.registerSignoutTools();
+      return;
+    }
+
     this.alwaysOnController = new AbortController();
     const registration = this.registerSet(ALWAYS_ON_TOOLS, this.alwaysOnController);
     this.modelContext.waitForToolsUntil?.(registration);
@@ -458,10 +515,44 @@ export class WebMCPToolRegistry {
     await this.syncToolsForCurrentPage();
   }
 
+  // ciba_login + auth_status are the only tools visible while signed out.
+  async registerSignoutTools() {
+    if (!this.modelContext) {
+      return;
+    }
+    this.signoutToolsController?.abort();
+    this.pageToolsController?.abort();
+    await Promise.resolve();
+    const controller = new AbortController();
+    this.signoutToolsController = controller;
+
+    const registration = this.registerSet(SIGNOUT_TOOLS, controller);
+    this.modelContext.waitForToolsUntil?.(registration);
+    this.signoutToolsRegistered = await registration;
+    this.registeredTools = [...this.signoutToolsRegistered];
+    this.notifyRegisteredSetChange();
+  }
+
+  // Swap sign-out tools for the full signed-in set (or vice versa) when
+  // authentication state changes.
+  async syncForAuthState() {
+    if (!this.modelContext) {
+      return;
+    }
+    if (!this.isAuthenticated()) {
+      await this.registerSignoutTools();
+      return;
+    }
+    this.signoutToolsController?.abort();
+    await Promise.resolve();
+    this.signoutToolsRegistered = [];
+    await this.registerAll();
+  }
+
   // Page-scoped tools: abort the previous controller (which unregisters those
   // tools per the spec), then register the new page's tools on a fresh signal.
   async syncToolsForCurrentPage() {
-    if (!this.modelContext) {
+    if (!this.modelContext || !this.isAuthenticated()) {
       return;
     }
     this.pageToolsController?.abort();
@@ -478,8 +569,9 @@ export class WebMCPToolRegistry {
     this.notifyRegisteredSetChange();
   }
 
-  // Called on sign-out so no tools remain visible while unauthenticated.
-  unregisterAll() {
+  // Called on sign-out: drop all console tools and expose only the CIBA
+  // sign-in pair so an agent can sign back in.
+  async unregisterAll() {
     this.alwaysOnController?.abort();
     this.pageToolsController?.abort();
     this.alwaysOnController = null;
@@ -487,6 +579,7 @@ export class WebMCPToolRegistry {
     this.alwaysOnRegistered = [];
     this.registeredTools = [];
     this.notifyRegisteredSetChange();
+    await this.registerSignoutTools();
   }
 
   async executeTool(name, args = {}, signal = undefined) {
@@ -509,6 +602,14 @@ export class WebMCPToolRegistry {
   }
 
   async runTool(name, args, signal) {
+    if (name === CIBA_LOGIN_TOOL.name) {
+      const handler = this.signoutToolHandlers["ciba_login"];
+      return typeof handler === "function" ? handler(args, signal) : { ok: false, error: "CIBA sign-in is not configured in this console." };
+    }
+    if (name === AUTH_STATUS_TOOL.name) {
+      const handler = this.signoutToolHandlers["auth_status"];
+      return typeof handler === "function" ? handler(args, signal) : { ok: false, error: "CIBA status polling is not configured in this console." };
+    }
     if (name === OPEN_PAGE_TOOL.name) {
       return this.runOpenPage(args);
     }
@@ -590,7 +691,7 @@ export class WebMCPToolRegistry {
 
   // In-page demo runner: calls the same executor the agent would get.
   async invokeToolForDemo(name, args = {}) {
-    if (!findToolTemplate(name)) {
+    if (!findToolTemplate(name) && !SIGNOUT_TOOLS.some((tool) => tool.name === name)) {
       return { ok: false, error: `Unknown tool '${name}'.` };
     }
     return this.executeTool(name, args);

@@ -332,6 +332,17 @@ body {
   grid-column: span 2;
 }
 
+.login-divider {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 18px 0 14px;
+}
+
+.auth-note code {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.78rem;
+}
+
 .auth-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

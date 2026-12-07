@@ -3,6 +3,15 @@ import { createP1Workflows } from "./workflows/p1-workflows.js";
 import { attachEvents } from "./controllers/attach-events.js";
 import { createViews } from "./views/console-views.js";
 import {
+  cibaStart,
+  cibaStatus,
+  cibaPickupToken,
+  toOidcSession,
+  getPendingCibaRequestId,
+  setPendingCibaRequestId,
+  clearPendingCibaRequestId
+} from "./ciba-broker.js";
+import {
   buildAuthorizationUrl,
   clearOidcSession,
   completeLoginFromCurrentUrl,
@@ -59,6 +68,123 @@ const workflows = createP1Workflows({
   saveLastEnvId
 });
 
+// ── CIBA sign-in tools (registered while signed out) ─────────
+// Mirrors the WebMCP-Retail pattern: start a backchannel authorization
+// through the broker, then poll auth_status until the human approves.
+const signoutToolHandlers = {
+  async ciba_login(args) {
+    if (state.auth.session) {
+      return { ok: false, error: "Already signed in. ciba_login is only usable when signed out." };
+    }
+    const email = typeof args?.email === "string" ? args.email.trim() : "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return {
+        ok: false,
+        error: "A valid email parameter is required — the approval request is pushed to that person's device. Ask the user for their account email address, then call this tool again."
+      };
+    }
+
+    let start;
+    try {
+      start = await cibaStart(email);
+    } catch (error) {
+      return { ok: false, error: `CIBA broker unavailable: ${error.message}` };
+    }
+
+    setPendingCibaRequestId(start.request_id);
+    addActivity({ tool: "ciba_login", result: `Backchannel auth started for ${email}` });
+    render();
+
+    return {
+      ok: true,
+      request_id: start.request_id,
+      expires_in: start.expires_in,
+      message: `An approval request has been pushed to ${email}'s device.`,
+      next_step: `Tell the human to check their device (approve the notification, or use the emailed link). Then call auth_status { request_id: "${start.request_id}" } — poll it (respecting retry_after) until it returns approved; the session is established automatically.`
+    };
+  },
+
+  async auth_status(args) {
+    const requestId = typeof args?.request_id === "string" && args.request_id.trim()
+      ? args.request_id.trim()
+      : getPendingCibaRequestId();
+
+    if (!requestId) {
+      if (state.auth.session) {
+        return {
+          signed_in: true,
+          auth_mode: state.auth.session.authMode || "browser",
+          detail: "The tab has an active session."
+        };
+      }
+      return {
+        signed_in: false,
+        detail: "No session. Use ciba_login (push approval) to sign in."
+      };
+    }
+
+    let status;
+    try {
+      status = await cibaStatus(requestId);
+    } catch (error) {
+      return { ok: false, error: `Broker status check failed: ${error.message}` };
+    }
+
+    if (status.status === "approved") {
+      try {
+        const token = await cibaPickupToken(requestId);
+        const session = toOidcSession(token);
+        state.auth.session = session;
+        clearPendingCibaRequestId();
+        addActivity({ tool: "ciba_login", result: "Approved — broker session established." });
+
+        await workflows.hydrateUserIdentity();
+        await workflows.loadEnvironments();
+        await registry.syncForAuthState();
+        render();
+
+        return {
+          status: "approved",
+          signed_in: true,
+          auth_mode: "ciba",
+          message: "CIBA approval received out-of-band (push to the person's device). The tab now holds the signed-in session. All console tools are available."
+        };
+      } catch (error) {
+        return {
+          status: "approved",
+          ok: false,
+          error: `Approved but token pickup failed: ${error.message}. Re-poll auth_status to retry pickup.`
+        };
+      }
+    }
+
+    if (status.status === "pending") {
+      return {
+        status: "pending",
+        retry_after: status.retry_after ?? 10,
+        human_notification: {
+          event: "awaiting",
+          reason: "admin console sign-in",
+          sent_to: "the person's device (push notification and email)"
+        },
+        detail: "The human has not approved yet. RELAY the human_notification facts to the person — they may not know what the request on their device is. Then wait retry_after seconds and poll again."
+      };
+    }
+
+    // expired / denied / unknown / error — terminal.
+    clearPendingCibaRequestId();
+    if (status.status === "denied") {
+      return {
+        status: "denied",
+        decision: "human_denied",
+        terminal: true,
+        detail: "The human declined the request. Do not retry it — report the decision and stop."
+      };
+    }
+    return { status: status.status, error: status.error, detail: "Terminal state — start a new ciba_login if needed." };
+  }
+};
+
 const registry = new WebMCPToolRegistry({
   getPage: () => state.activePage,
   setPage: (page) => {
@@ -76,6 +202,8 @@ const registry = new WebMCPToolRegistry({
     workflows.loadEnvData();
   },
   toolHandlers: workflows.toolHandlers,
+  signoutToolHandlers: signoutToolHandlers,
+  isAuthenticated: () => Boolean(state.auth.session),
   onRegisteredSetChange: (names) => {
     state.webmcp.registeredTools = names;
     render();
@@ -143,10 +271,12 @@ async function bootstrap() {
 
   if (state.auth.session) {
     await workflows.loadEnvironments();
-    // Register WebMCP tools only once the user is authenticated and the
-    // environment list is loaded, so the agent sees a ready console.
-    await registry.registerAll();
   }
+
+  // Register the WebMCP tool set matching the auth state: CIBA sign-in pair
+  // while signed out, the full console set once authenticated and the
+  // environment list is loaded.
+  await registry.registerAll();
 
   render();
 }

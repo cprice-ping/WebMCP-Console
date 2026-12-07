@@ -1,3 +1,5 @@
 node_modules/
 dist/
 .letta/
+server/node_modules/
+server/.env

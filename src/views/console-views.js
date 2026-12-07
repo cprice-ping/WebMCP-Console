@@ -57,6 +57,9 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
   function loginPageMarkup() {
     const { config, pendingCallback, status } = state.auth;
     const redirectUri = window.location.origin + window.location.pathname;
+    const pendingCiba = state.pendingCibaEmail
+      ? `<p class="auth-status">Approval request sent to <strong>${escapeHtml(state.pendingCibaEmail)}</strong>. Approve it on your device to sign in.</p>`
+      : "";
 
     return `
       <div class="login-shell">
@@ -75,7 +78,7 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
               </label>
               <label>
                 OIDC ClientID
-                <input name="clientId" value="${escapeHtml(config.clientId)}" placeholder="9691a97b-0a88-49d5-b566-44ca4750b244" required />
+                <input name="clientId" value="${escapeHtml(config.clientId)}" placeholder="e78f5782-cb8a-4b31-888a-32184f9afa48" required />
               </label>
               <label>
                 Redirect URI
@@ -85,6 +88,17 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
             </form>
             <p class="auth-status">${escapeHtml(status || "")}</p>
             <p class="auth-endpoint">Authorize endpoint: ${config.envId ? escapeHtml(getAuthzEndpoint(config.envId)) : "https://auth.pingone.com/&lt;envId&gt;/as/authorize"}</p>
+            <hr class="login-divider" />
+            <h2>Or sign in with a push approval (CIBA)</h2>
+            <p class="auth-note">An approval request is sent to your device — no redirect. Used by the <code>ciba_login</code> WebMCP tool; requires the CIBA broker to be running.</p>
+            ${pendingCiba}
+            <form data-ciba-form="true" class="auth-form">
+              <label>
+                Account Email
+                <input name="email" type="email" placeholder="admin@example.com" required />
+              </label>
+              <button type="submit" class="login-button">Send approval to my device</button>
+            </form>
           </section>
         </div>
       </div>
