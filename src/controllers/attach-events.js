@@ -6,6 +6,7 @@ import {
   clearPendingCibaRequestId,
   setPendingCibaRequestId
 } from "../ciba-broker.js";
+import { saveOidcSession } from "../pingone-oidc.js";
 
 function parseField(schema, value) {
   if (schema.type === "boolean") {
@@ -108,6 +109,7 @@ export function attachEvents({
         if (status.status === "approved") {
           const token = await cibaPickupToken(requestId);
           state.auth.session = toOidcSession(token);
+          saveOidcSession(state.auth.session);
           clearPendingCibaRequestId();
           state.pendingCibaEmail = "";
           state.auth.status = "Login successful via push approval.";

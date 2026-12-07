@@ -135,6 +135,7 @@ const signoutToolHandlers = {
         const token = await cibaPickupToken(requestId);
         const session = toOidcSession(token);
         state.auth.session = session;
+        saveOidcSession(session);
         clearPendingCibaRequestId();
         addActivity({ tool: "ciba_login", result: "Approved — broker session established." });
 
