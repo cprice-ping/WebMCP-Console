@@ -91,6 +91,10 @@ When you click **Login with PingOne**, it builds the authorize URL using:
 2. Enable Authorization Code with PKCE.
 3. Add the redirect URI for your deployed page exactly:
 	`https://cprice-ping.github.io/WebMCP-Console/`
-4. Ensure requested scopes are allowed for the client.
+4. Use `openid` for the identity handshake; `profile` and `email` are only used to populate the signed-in user display. There are no PingOne Admin API scopes to configure on the OIDC application.
 
-After callback, the app exchanges the code at `https://auth.pingone.com/<envId>/as/token` and stores token data in localStorage.
+The signed-in user needs the appropriate **PingOne delegated-admin role assignments** on the organization/environment they will manage. The Admin resource server authorizes requests by resolving the admin-role bindings and organization/environment scope configured for the token's `sub`, not by reading scopes from the token or application configuration. Adding scopes to the OIDC application cannot unlock admin operations.
+
+For example, directory administration (users, populations, and enabling/disabling accounts), application management, MFA device administration, and organization/environment creation are separate role-governed operations. Start with a delegated admin rather than a normal end-user account. A user with insufficient roles can still sign in, but affected API calls return `403` errors in the console.
+
+After callback, the app exchanges the code at `https://auth.pingone.com/<envId>/as/token` and stores token data in localStorage. No worker `CLIENT_CREDENTIALS` token is involved in this SPA flow: worker applications have their own role assignments independent of a user `sub`.
