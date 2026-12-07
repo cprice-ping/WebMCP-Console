@@ -1,0 +1,17 @@
+# Broker tuning (non-secret). Update + rolling restart to apply:
+#
+#   kubectl apply -f k8s/configmap.yaml
+#   kubectl rollout restart deployment/consoleapi -n webmcp
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: consoleapi-config
+  namespace: webmcp
+data:
+  # Tab-facing retry_after floor in seconds. The AS's interval (PingOne
+  # sends 2) is a floor for the broker's own token polls; this matches the
+  # poll cadence handed to the agent to human decision time.
+  CIBA_TAB_POLL_ADVISORY_S: "10"
+  # Leave blank to use the CIBA app's default flow policy
+  # ("WebMCP - CIBA (Login)"). Set to an acr value to route explicitly.
+  CIBA_SIGNIN_ACR_VALUES: ""

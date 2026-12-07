@@ -81,6 +81,31 @@ The OIDC redirect needs this tab to navigate — which destroys a headless or ep
 
 The broker holds the client secret and `auth_req_id` server-side; the tab only ever sees a random `request_id`. Run it from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`).
 
+### k8s deploy (broker)
+
+```bash
+# Namespace + config
+kubectl apply -f server/k8s/namespace.yaml
+kubectl apply -f server/k8s/configmap.yaml
+
+# Secret (imperatively — never commit real values)
+kubectl create secret generic consoleapi-secrets \
+  --from-literal=HEADLESS_CLIENT_ID=<CIBA client_id> \
+  --from-literal=HEADLESS_CLIENT_SECRET=<CIBA client secret> \
+  -n webmcp
+
+# Build and push your image
+docker build -t pricecs/webmcp-console-api:latest server/
+docker push pricecs/webmcp-console-api:latest
+
+# The rest
+kubectl apply -f server/k8s/deployment.yaml
+kubectl apply -f server/k8s/service.yaml
+kubectl apply -f server/k8s/ingress.yaml
+```
+
+The ingress host is `webmcp-consoleapi.ping-devops.com` — which is also the default `CIBA_BROKER_BASE` in `index.html`. Adjust both together if you use a different hostname, and make sure `ALLOWED_ORIGIN` in the deployment includes your Pages URL.
+
 ### PingOne configuration (Administrators environment)
 
 1. **OIDC SPA client** ("WebMCP-Console - SPA") — Authorization Code + PKCE, redirect URIs for the Pages URL and localhost.

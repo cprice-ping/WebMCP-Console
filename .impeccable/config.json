@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-07T21:41:14.949Z",
+        "reason": "Claude triage: index.html defines no colors — the cream palette lives in src/styles.css as the app's pre-existing design from the repo's initial commits; the file-scoped hit is a false positive from an unrelated edit."
+      }
+    ]
+  }
+}

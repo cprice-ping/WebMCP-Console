@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consoleapi
+  namespace: webmcp
+  labels:
+    app: consoleapi
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: consoleapi
+  template:
+    metadata:
+      labels:
+        app: consoleapi
+    spec:
+      containers:
+        - name: consoleapi
+          image: pricecs/webmcp-console-api:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+          # Non-secret env vars — configure directly
+          env:
+            - name: PORT
+              value: "3000"
+            - name: ALLOWED_ORIGIN
+              value: "https://cprice-ping.github.io"
+            - name: PINGONE_ENVIRONMENT_ID
+              value: "2087f9ab-c416-45c4-92f1-22bbc894407c"
+            - name: CIBA_TAB_POLL_ADVISORY_S
+              valueFrom:
+                configMapKeyRef:
+                  name: consoleapi-config
+                  key: CIBA_TAB_POLL_ADVISORY_S
+                  optional: true
+            - name: CIBA_SIGNIN_ACR_VALUES
+              valueFrom:
+                configMapKeyRef:
+                  name: consoleapi-config
+                  key: CIBA_SIGNIN_ACR_VALUES
+                  optional: true
+          # Secret env vars — sourced from the Secret
+          envFrom:
+            - secretRef:
+                name: consoleapi-secrets
+          # Health probes matching the /health endpoint
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu:    "50m"
+              memory: "64Mi"
+            limits:
+              cpu:    "250m"
+              memory: "256Mi"

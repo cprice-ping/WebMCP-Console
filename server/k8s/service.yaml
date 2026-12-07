@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: consoleapi
+  namespace: webmcp
+spec:
+  selector:
+    app: consoleapi
+  ports:
+    - port: 80
+      targetPort: 3000
+  type: ClusterIP
