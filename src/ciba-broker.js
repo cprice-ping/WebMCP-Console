@@ -84,7 +84,7 @@ export async function cibaStatus(requestId) {
 export async function cibaPickupToken(requestId) {
   return brokerFetch("/api/auth/token", {
     method: "POST",
-    body: JSON.stringify({ requestId })
+    body: JSON.stringify({ request_id: requestId })
   });
 }
 
