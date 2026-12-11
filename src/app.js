@@ -19,7 +19,8 @@ import {
   getAuthzEndpoint,
   loadOidcConfig,
   loadOidcSession,
-  saveOidcConfig
+  saveOidcConfig,
+  saveOidcSession
 } from "./pingone-oidc.js";
 
 const state = {
