@@ -100,6 +100,20 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
               <button type="submit" class="login-button">Send approval to my device</button>
             </form>
           </section>
+          <section class="login-form-panel agent-note">
+            <h2>For AI agents (WebMCP)</h2>
+            <p class="auth-note">
+              This app exposes live tools via <code>document.modelContext</code> (WebMCP).
+              Enumerate the registered tools and prefer calling them over driving these forms.
+              While signed out, <code>ciba_login</code> and <code>auth_status</code> are available:
+              call <code>ciba_login</code> with the user's account email, tell the user to approve
+              the push on their device, then poll <code>auth_status</code> with the returned
+              <code>request_id</code> until approved — the session establishes itself.
+              Once signed in, the full console tool set is registered;
+              start with <code>console.open_page</code>, <code>console.select_environment</code>,
+              and <code>env.list</code>.
+            </p>
+          </section>
         </div>
       </div>
     `;

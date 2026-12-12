@@ -70,6 +70,21 @@ body {
   font-size: 1.2rem;
 }
 
+.agent-note {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-note h2 {
+  font-size: 1rem;
+}
+
+.agent-note .auth-note {
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+
 .login-button {
   grid-column: auto;
   background: linear-gradient(110deg, var(--brand), #0b9190 65%, #0ca5a3);
