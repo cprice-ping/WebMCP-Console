@@ -10,7 +10,8 @@ function createAuditFixture() {
     { id: "one-day", recordedAt: new Date(now - DAY).toISOString(), action: { type: "USER.CREATED" } },
     { id: "three-days", recordedAt: new Date(now - 3 * DAY).toISOString(), action: { type: "USER.UPDATED" } },
     { id: "eight-days", recordedAt: new Date(now - 8 * DAY).toISOString(), action: { type: "USER.CREATED" } },
-    { id: "thirty-days", recordedAt: new Date(now - 30 * DAY).toISOString(), action: { type: "USER.CREATED" } }
+    { id: "thirty-days", recordedAt: new Date(now - 30 * DAY).toISOString(), action: { type: "USER.CREATED" } },
+    { id: "eighteen-months", recordedAt: new Date(now - 550 * DAY).toISOString(), action: { type: "USER.CREATED" } }
   ];
 }
 
@@ -65,7 +66,7 @@ function auditHandler() {
   }).toolHandlers["audit.search"];
 }
 
-test("since-only returns events across multiple days and omits the upper bound", async () => {
+test("since-only returns events across multiple days and completes the window at now", async () => {
   const calls = mockAuditApi(createAuditFixture());
   const since = new Date(Date.now() - 7 * DAY).toISOString();
   const result = await auditHandler()({ since });
@@ -73,17 +74,29 @@ test("since-only returns events across multiple days and omits the upper bound",
   assert.equal(result.ok, true);
   assert.deepEqual(result.activities.map((activity) => activity.id).sort(), ["one-day", "three-days"]);
   assert.equal(new Set(result.activities.map((activity) => activity.recordedAt.slice(0, 10))).size, 2);
-  assert.equal(calls[0].searchParams.get("filter"), `recordedAt ge "${since}"`);
+  const filter = calls[0].searchParams.get("filter");
+  assert.ok(filter.startsWith(`recordedAt ge "${since}" and `));
+  assert.match(filter, /recordedAt lt "/, "since-only must run through now, not PingOne's implicit 24h window");
 });
 
-test("until-only returns HTTP 200 results and never injects an epoch lower bound", async () => {
+test("until-only returns everything in its safe two-year window, not just the last 24h", async () => {
   const calls = mockAuditApi(createAuditFixture());
   const until = new Date(Date.now() - 2 * DAY).toISOString();
   const result = await auditHandler()({ until });
 
   assert.equal(result.ok, true);
-  assert.deepEqual(result.activities.map((activity) => activity.id).sort(), ["eight-days", "thirty-days", "three-days"]);
-  assert.equal(calls[0].searchParams.get("filter"), `recordedAt lt "${until}"`);
+  assert.deepEqual(
+    result.activities.map((activity) => activity.id).sort(),
+    ["eight-days", "eighteen-months", "thirty-days", "three-days"]
+  );
+
+  const expectedLower = new Date(until);
+  expectedLower.setUTCFullYear(expectedLower.getUTCFullYear() - 2);
+  expectedLower.setUTCDate(expectedLower.getUTCDate() + 1);
+  assert.equal(
+    calls[0].searchParams.get("filter"),
+    `recordedAt ge "${expectedLower.toISOString()}" and recordedAt lt "${until}"`
+  );
   assert.ok(!result.filter.includes("1970-01-01"));
 });
 
@@ -92,7 +105,7 @@ test("no bounds returns HTTP 200 latest events and sends no filter parameter", a
   const result = await auditHandler()({});
 
   assert.equal(result.ok, true);
-  assert.equal(result.count, 4);
+  assert.equal(result.count, 5);
   assert.equal(calls[0].searchParams.has("filter"), false);
   assert.equal(Object.hasOwn(result, "filter"), false);
 });
@@ -112,7 +125,7 @@ test("explicit since and until still form the caller's exact window", async () =
 });
 
 test("has_more exposes the next cursor and the following page uses it", async () => {
-  const calls = mockAuditApi(createAuditFixture());
+  const calls = mockAuditApi(createAuditFixture().slice(0, 4));
   const handler = auditHandler();
 
   const first = await handler({ limit: 2 });

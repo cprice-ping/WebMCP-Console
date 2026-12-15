@@ -169,11 +169,11 @@ const ENVIRONMENT_TOOL_TEMPLATES = [
       properties: {
         since: {
           type: "string",
-          description: "Optional inclusive start as an ISO 8601 date or timestamp, e.g. 2026-12-01T00:00:00Z."
+          description: "Optional inclusive start as an ISO 8601 date or timestamp, e.g. 2026-12-01T00:00:00Z. If until is omitted, the query runs through now."
         },
         until: {
           type: "string",
-          description: "Optional exclusive end as an ISO 8601 date or timestamp."
+          description: "Optional exclusive end as an ISO 8601 date or timestamp. If since is omitted, the query starts just under two years earlier (PingOne's maximum filter range)."
         },
         eventType: {
           type: "string",

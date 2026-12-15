@@ -610,20 +610,32 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     if (guard) return guard;
     const { token, envId } = credential();
 
-    const clauses = [];
-    for (const [param, operator] of [["since", "ge"], ["until", "lt"]]) {
+    const bounds = {};
+    for (const param of ["since", "until"]) {
       const value = String(args[param] || "").trim();
       if (!value) continue;
       const timestamp = new Date(value);
       if (Number.isNaN(timestamp.getTime())) {
         return { ok: false, error: `${param} must be a valid ISO 8601 date or timestamp (for example 2026-12-01 or 2026-12-01T00:00:00Z).` };
       }
-      clauses.push(`recordedAt ${operator} "${timestamp.toISOString()}"`);
+      bounds[param] = timestamp.toISOString();
     }
 
-    // Omit absent bounds rather than inventing sentinels: PingOne rejects
-    // filter ranges beyond two years, and defaults to its latest events when
-    // neither bound is present.
+    const clauses = [];
+    // PingOne defaults a missing single bound to ±24h, but rejects explicit
+    // ranges of two years or more. Always complete a one-sided window:
+    // since → now, or just under two years before until → until. Keep the
+    // unbounded no-filter case unchanged so the API returns its latest page.
+    if (bounds.since) {
+      clauses.push(`recordedAt ge "${bounds.since}"`);
+      clauses.push(`recordedAt lt "${bounds.until || new Date().toISOString()}"`);
+    } else if (bounds.until) {
+      const lower = new Date(bounds.until);
+      lower.setUTCFullYear(lower.getUTCFullYear() - 2);
+      lower.setUTCDate(lower.getUTCDate() + 1);
+      clauses.push(`recordedAt ge "${lower.toISOString()}"`);
+      clauses.push(`recordedAt lt "${bounds.until}"`);
+    }
 
     const eventType = String(args.eventType || "").trim();
     if (eventType) {
