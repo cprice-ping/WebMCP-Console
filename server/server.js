@@ -15,12 +15,15 @@
 //         → GET /api/auth/status   → broker polls {as}/token with
 //                                    grant_type=urn:openid:params:grant-type:ciba
 //                                    → pending | approved | denied | expired
-//   approved → one-time POST /api/auth/token → tokens into the SPA session
+//   approved → one-time POST /api/auth/token → opaque broker session only
+//   tools → POST /api/operations/:operation (fixed, validated vocabulary)
+//         → broker calls PingOne with the server-side access token
 // ============================================================
 
 import express from "express";
 import cors from "cors";
 import authRouter from "./routes/auth.js";
+import operationsRouter from "./routes/operations.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -43,6 +46,7 @@ app.use(
 
 app.use(express.json());
 app.use("/api/auth", authRouter);
+app.use("/api/operations", operationsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
 

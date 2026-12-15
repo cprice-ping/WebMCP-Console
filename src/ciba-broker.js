@@ -1,8 +1,9 @@
 // CIBA broker client for the WebMCP Admin Console.
 //
 // The tab NEVER navigates during a CIBA ceremony — the only waiting
-// primitive is HTTP polling of the broker. auth_req_id lives server-side;
-// this module only ever holds a random request_id.
+// primitive is HTTP polling of the broker. auth_req_id and all PingOne tokens
+// live server-side; this module holds only a request_id and an opaque,
+// broker-scoped session credential — never a PingOne Admin API bearer token.
 
 const TX_KEY = "p1.ciba.requestId";
 
@@ -46,7 +47,7 @@ export function clearPendingCibaRequestId() {
   storageRemove(TX_KEY);
 }
 
-async function brokerFetch(path, options = {}) {
+async function brokerFetch(path, { sessionToken, ephemeral, ...options } = {}) {
   const base = (window.CIBA_BROKER_BASE || "").replace(/\/$/, "");
   if (!base) {
     throw new Error("CIBA broker base URL is not configured.");
@@ -55,6 +56,7 @@ async function brokerFetch(path, options = {}) {
     ...options,
     headers: {
       "content-type": "application/json",
+      ...(sessionToken ? { authorization: `Bearer ${sessionToken}` } : {}),
       ...(options.headers || {})
     }
   });
@@ -80,27 +82,43 @@ export async function cibaStatus(requestId) {
   return brokerFetch(`/api/auth/status?request_id=${encodeURIComponent(requestId)}`);
 }
 
-// POST /api/auth/token — one-time pickup after approval.
-export async function cibaPickupToken(requestId) {
+// POST /api/auth/token — one-time pickup after approval. PingOne tokens never
+// cross this boundary: the response contains only an opaque broker session.
+export async function cibaCreateSession(requestId) {
   return brokerFetch("/api/auth/token", {
     method: "POST",
     body: JSON.stringify({ request_id: requestId })
   });
 }
 
-// Shape the picked-up token response into the app's OIDC session format
-// (same keys completeLoginFromCurrentUrl() produces).
-export function toOidcSession(tokenResponse) {
-  const expiresIn = Number(tokenResponse.expires_in || 0);
+// Execute one of the broker's closed operation handlers. This credential is
+// intentionally visible to the tab: it authorizes only these same operations,
+// and is not accepted by the PingOne Admin API.
+export async function brokerOperation(sessionToken, operation, input = {}, { signal } = {}) {
+  const result = await brokerFetch(`/api/operations/${encodeURIComponent(operation)}`, {
+    method: "POST",
+    sessionToken,
+    signal,
+    body: JSON.stringify(input)
+  });
+  return result.data;
+}
+
+export async function brokerLogout(sessionToken) {
+  if (!sessionToken) return null;
+  return brokerFetch("/api/auth/logout", { method: "POST", sessionToken });
+}
+
+// Shape the broker response into the console's session format. Only a broker
+// credential and non-sensitive profile data are retained in localStorage.
+export function toConsoleSession(response) {
   return {
-    envId: tokenResponse.env_id || window.CIBA_PINGONE_ENV_ID || "",
-    clientId: tokenResponse.client_id || "",
-    scope: tokenResponse.scope || "openid profile email",
-    tokenType: tokenResponse.token_type || "Bearer",
-    accessToken: tokenResponse.access_token || "",
-    idToken: tokenResponse.id_token || "",
-    refreshToken: tokenResponse.refresh_token || "",
-    expiresAt: expiresIn > 0 ? Date.now() + expiresIn * 1000 : null,
-    authMode: "ciba"
+    envId: response.env_id || window.CIBA_PINGONE_ENV_ID || "",
+    clientId: response.client_id || "",
+    scope: response.scope || "openid profile email",
+    brokerToken: response.session_token || "",
+    expiresAt: response.expires_at ? Date.parse(response.expires_at) : null,
+    authMode: "ciba",
+    ...(response.profile ? { userInfo: response.profile } : {})
   };
 }

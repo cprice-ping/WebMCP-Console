@@ -5,8 +5,9 @@ import { createViews } from "./views/console-views.js";
 import {
   cibaStart,
   cibaStatus,
-  cibaPickupToken,
-  toOidcSession,
+  cibaCreateSession,
+  toConsoleSession,
+  brokerLogout,
   getPendingCibaRequestId,
   setPendingCibaRequestId,
   clearPendingCibaRequestId
@@ -47,6 +48,14 @@ const state = {
   },
   activity: []
 };
+
+// CIBA sessions created by older builds contain direct PingOne tokens. Do not
+// carry them forward: containment starts with a fresh broker-backed approval.
+if (state.auth.session?.authMode === "ciba" && !state.auth.session.brokerToken) {
+  clearOidcSession();
+  state.auth.session = null;
+  state.auth.status = "CIBA session storage was upgraded; please sign in again.";
+}
 
 const app = document.querySelector("#app");
 
@@ -136,11 +145,11 @@ const signoutToolHandlers = {
         if (getPendingCibaRequestId() !== requestId) {
           return { signed_in: false, status: "cancelled", detail: "This CIBA request was cleared by sign-out. Start a new ciba_login to sign in." };
         }
-        const token = await cibaPickupToken(requestId);
+        const brokerSession = await cibaCreateSession(requestId);
         if (getPendingCibaRequestId() !== requestId) {
           return { signed_in: false, status: "cancelled", detail: "This CIBA request was cleared by sign-out. Start a new ciba_login to sign in." };
         }
-        const session = toOidcSession(token);
+        const session = toConsoleSession(brokerSession);
         state.auth.session = session;
         saveOidcSession(session);
         clearPendingCibaRequestId();
@@ -161,7 +170,7 @@ const signoutToolHandlers = {
         return {
           status: "approved",
           ok: false,
-          error: `Approved but token pickup failed: ${error.message}. Re-poll auth_status to retry pickup.`
+          error: `Approved but broker session establishment failed: ${error.message}. If the request was already consumed, start a fresh ciba_login.`
         };
       }
     }
@@ -197,6 +206,15 @@ const signoutToolHandlers = {
 // credential and cached identity record before exposing the sign-in tools;
 // no old session or in-flight CIBA request can survive the transition.
 async function signOut() {
+  let brokerSessionRevoked = null;
+  if (state.auth.session?.brokerToken) {
+    try {
+      const result = await brokerLogout(state.auth.session.brokerToken);
+      brokerSessionRevoked = Boolean(result?.revoked);
+    } catch {
+      brokerSessionRevoked = false;
+    }
+  }
   clearPendingCibaRequestId();
   clearOidcSession();
   state.pendingCibaEmail = "";
@@ -209,10 +227,14 @@ async function signOut() {
   addActivity({ tool: "console.logout", result: "Session cleared from browser storage." });
   render();
   await registry.unregisterAll();
+  const revocationFailed = brokerSessionRevoked === false;
   return {
     ok: true,
     signed_in: false,
-    message: "Signed out. The local session and CIBA state were destroyed; a fresh ciba_login or human sign-in is required before further console operations."
+    ...(brokerSessionRevoked !== null ? { broker_session_revoked: brokerSessionRevoked } : {}),
+    message: revocationFailed
+      ? "Local sign-in state was cleared, but the broker could not confirm session revocation; that server-side session remains usable until it expires."
+      : "Signed out. The local session and CIBA state were destroyed, and any broker session was revoked. A fresh ciba_login or human sign-in is required."
   };
 }
 

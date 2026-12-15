@@ -18,6 +18,7 @@
 
 import { Router } from "express";
 import { randomUUID } from "crypto";
+import { createBrokerSession, destroyBrokerSession } from "../session-store.js";
 
 const router = Router();
 
@@ -224,15 +225,33 @@ router.get("/status", async (req, res) => {
   }
 });
 
-// Pull the `sub` out of an id_token for logging only (no verification needed —
-// the token came straight from PingOne over TLS; this is display only).
-function decodeSub(idToken) {
+// No token verification here is needed: the token came directly from PingOne
+// over TLS. The id_token itself stays server-side; only selected display-safe
+// claims are exposed for identity hydration in the console.
+function decodeClaims(idToken) {
   try {
-    const payload = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString("utf8"));
-    return payload.sub;
+    return JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString("utf8"));
   } catch {
     return null;
   }
+}
+
+function decodeSub(idToken) {
+  return decodeClaims(idToken)?.sub || null;
+}
+
+function profileFromIdToken(idToken) {
+  const claims = decodeClaims(idToken);
+  if (!claims?.sub) return null;
+  return {
+    sub: claims.sub,
+    preferred_username: claims.preferred_username || claims.email || "",
+    username: claims.preferred_username || claims.email || "",
+    email: claims.email || "",
+    name: claims.name || "",
+    given_name: claims.given_name || "",
+    family_name: claims.family_name || ""
+  };
 }
 
 function maskSubject(sub) {
@@ -240,7 +259,10 @@ function maskSubject(sub) {
   return `${sub.slice(0, 8)}…(${sub.length})`;
 }
 
-// ── 3. One-time token pickup ─────────────────────────────────
+// ── 3. One-time broker-session establishment ─────────────────
+// PingOne tokens are transferred from the pending ceremony into the
+// server-side session store. The response NEVER contains an access token,
+// id token, or refresh token — only an opaque broker-session credential.
 router.post("/token", (req, res) => {
   pruneExpired();
 
@@ -251,14 +273,39 @@ router.post("/token", (req, res) => {
     return res.status(404).json({ error: "Unknown request_id." });
   }
   if (entry.state !== "approved" || !entry.token) {
-    return res.status(409).json({ error: `Token not ready — status: ${entry.state}.` });
+    return res.status(409).json({ error: `Session not ready — status: ${entry.state}.` });
   }
 
-  const token = entry.token;
+  const tokenResponse = entry.token;
+  const profile = profileFromIdToken(tokenResponse.id_token);
+  const envId = process.env.PINGONE_ENVIRONMENT_ID ||
+    (process.env.PINGONE_AS_BASE || "").match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1] || "";
+  const session = createBrokerSession({
+    tokenResponse,
+    envId,
+    clientId: cibaClientId(),
+    profile
+  });
   entry.token = null;
   entry.state = "consumed";
-  console.log(`[auth] token picked up — request_id: ${requestId}`);
-  return res.json(token);
+  console.log(`[auth] broker session established — request_id: ${requestId}`);
+
+  return res.json({
+    session_token: session.sessionToken,
+    expires_at: new Date(session.expiresAt).toISOString(),
+    env_id: envId,
+    client_id: cibaClientId(),
+    scope: tokenResponse.scope || "openid profile email",
+    profile
+  });
+});
+
+// Revoke the server-side session. The client clears its local session copy
+// independently; an already invalid handle is still a successful sign-out.
+router.post("/logout", (req, res) => {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || "");
+  const revoked = match ? destroyBrokerSession(match[1].trim()) : false;
+  return res.json({ signed_in: false, revoked });
 });
 
 export default router;

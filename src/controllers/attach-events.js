@@ -1,8 +1,8 @@
 import {
   cibaStart,
   cibaStatus,
-  cibaPickupToken,
-  toOidcSession,
+  cibaCreateSession,
+  toConsoleSession,
   getPendingCibaRequestId,
   clearPendingCibaRequestId,
   setPendingCibaRequestId
@@ -110,11 +110,11 @@ export function attachEvents({
         const status = await cibaStatus(requestId);
         if (getPendingCibaRequestId() !== requestId) return;
         if (status.status === "approved") {
-          const token = await cibaPickupToken(requestId);
+          const brokerSession = await cibaCreateSession(requestId);
           // Sign-out can happen while either request is in flight; never
           // resurrect a session from an approval polling after logout.
           if (state.auth.session || getPendingCibaRequestId() !== requestId) return;
-          state.auth.session = toOidcSession(token);
+          state.auth.session = toConsoleSession(brokerSession);
           saveOidcSession(state.auth.session);
           clearPendingCibaRequestId();
           state.pendingCibaEmail = "";

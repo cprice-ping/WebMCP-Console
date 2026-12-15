@@ -81,9 +81,23 @@ The OIDC redirect needs this tab to navigate — which destroys a headless or ep
 - `ciba_login { email }` (signed out only) — starts a CIBA backchannel authorization through the broker (`server/`), which calls `/as/cibaAuthorization` with the confidential CIBA client. The person gets a PingOne Verify push (plus an email magic link) and approves; the agent polls `auth_status { request_id }` honoring `retry_after` until `approved`, then the session is established automatically.
 - `auth_status { request_id? }` — without `request_id`: reports the current session. With one: polls the pending ceremony (`pending` / `approved` / `denied` / `expired`).
 - While signed out, the console registers ONLY these two tools; after sign-in they're unregistered and the console tool set appears. Sign-out swaps them back.
-- Sessions established this way carry `auth_mode: "ciba"` and the CIBA client's `client_id` — distinguishable in the token from browser sign-ins.
+- Sessions established this way carry `auth_mode: "ciba"` and only an opaque `brokerToken` — not the CIBA client's PingOne bearer tokens.
 
-The broker holds the client secret and `auth_req_id` server-side; the tab only ever sees a random `request_id`. Run it from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`).
+The broker holds the client secret, `auth_req_id`, and PingOne token set server-side. While the approval is pending the tab only sees a random `request_id`; after approval, one-time session establishment returns an opaque broker session plus display-safe profile claims. Run it from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`).
+
+### Capability confinement (CIBA sessions)
+
+For CIBA-backed sessions, the broker is a **BFF capability gateway**, not a PingOne proxy:
+
+- Every console workflow calls `POST /api/operations/:operation` with the opaque broker credential.
+- The broker accepts only a fixed operation vocabulary (`users.list`, `applications.create`, `audit.activities.list`, etc.) with validated inputs. Callers cannot supply arbitrary PingOne URLs, paths, or HTTP methods.
+- PingOne bearer tokens remain in `server/session-store.js` and are attached only by the broker's server-to-server API client.
+- Agent or human code that bypasses WebMCP can still invoke the same narrow broker operations, but it cannot take the broker credential directly to PingOne or reach any additional PingOne capability.
+- `console.logout` calls `POST /api/auth/logout` to destroy the server-side session, in addition to removing the browser's local copy.
+
+This containment applies to **CIBA sessions**. The legacy browser-side OIDC Authorization Code + PKCE path still receives a PingOne token in the SPA and calls the Admin SDK directly; treat that path as a direct-token browser session, not broker-confined.
+
+Both CIBA auth/operation routing and browser-session shape are covered by `npm test`, including assertions that access, ID, and refresh tokens never appear in broker responses.
 
 ### k8s deploy (broker)
 
@@ -120,10 +134,9 @@ The ingress host is `webmcp-consoleapi.ping-devops.com` — which is also the de
 
 One remaining manual step: the PingOne Notifications DaVinci connector instance ("PingOne Notifications") needs a real **worker application client ID/secret** with the "Email Notification Sender" permission so the flow can email the magic link — configure it in the DaVinci connector UI.
 
-## About a future server
+## Backend architecture
 
-- This current Console is static and can run from Pages.
-- If you later add backend-only tools or data APIs, host that server separately and call it from the UI.
+The Console UI remains static and runs from Pages. The separately hosted broker owns CIBA authentication, server-side PingOne credentials, and the fixed operation endpoints used by CIBA-backed tools. Its session map is in-memory: run one replica, or replace the store with shared durable session storage before scaling horizontally.
 
 ## PingOne OIDC Login (new)
 

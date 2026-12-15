@@ -1,24 +1,25 @@
 import {
-  createApplicationGrant,
-  createEnvironment,
-  createOidcWebApp,
-  createPopulation,
-  createUser,
-  deleteUserDevice,
-  getApplication,
-  listPopulations,
-  listUserDevices,
-  readAllApplications,
-  readAuditActivities,
-  readAllEnvironments,
-  readAllResources,
-  readAllUsers,
-  readResourceScopes,
-  readUserById,
-  setUserEnabled,
-  updateApplication
+  createApplicationGrant as directCreateApplicationGrant,
+  createEnvironment as directCreateEnvironment,
+  createOidcWebApp as directCreateOidcWebApp,
+  createPopulation as directCreatePopulation,
+  createUser as directCreateUser,
+  deleteUserDevice as directDeleteUserDevice,
+  getApplication as directGetApplication,
+  listPopulations as directListPopulations,
+  listUserDevices as directListUserDevices,
+  readAllApplications as directReadAllApplications,
+  readAuditActivities as directReadAuditActivities,
+  readAllEnvironments as directReadAllEnvironments,
+  readAllResources as directReadAllResources,
+  readAllUsers as directReadAllUsers,
+  readResourceScopes as directReadResourceScopes,
+  readUserById as directReadUserById,
+  setUserEnabled as directSetUserEnabled,
+  updateApplication as directUpdateApplication
 } from "../pingone-api.js";
 import { fetchUserInfo, getSubjectClaim, saveOidcSession } from "../pingone-oidc.js";
+import { brokerOperation } from "../ciba-broker.js";
 
 const DEFAULT_SCOPES = ["openid", "profile", "email"];
 
@@ -154,9 +155,81 @@ function resolveApplication(applications, needle) {
 }
 
 export function createP1Workflows({ state, render, addActivity, saveLastEnvId }) {
+  // CIBA sessions use only the broker's closed operation vocabulary. Legacy
+  // browser-OIDC sessions retain the direct Admin SDK transport for now.
+  function transport(operation, input, signal, direct) {
+    if (state.auth.session?.brokerToken) {
+      return brokerOperation(state.auth.session.brokerToken, operation, input, { signal });
+    }
+    return direct();
+  }
+
+  function readAllEnvironments(token, { signal } = {}) {
+    return transport("environments.list", {}, signal, () => directReadAllEnvironments(token, { signal }));
+  }
+  function createEnvironment(token, payload, { signal } = {}) {
+    return transport("environments.create", payload, signal, () => directCreateEnvironment(token, payload, { signal }));
+  }
+  function readAllUsers(token, envId, { signal, limit } = {}) {
+    return transport("users.list", { envId, limit }, signal, () => directReadAllUsers(token, envId, { signal, limit }));
+  }
+  function readUserById(token, envId, userId, { signal } = {}) {
+    return transport("users.get", { envId, userId }, signal, () => directReadUserById(token, envId, userId, { signal }));
+  }
+  function createUser(token, envId, payload, { signal } = {}) {
+    const input = {
+      envId,
+      username: payload.username,
+      populationId: payload.population?.id,
+      email: payload.email,
+      given: payload.name?.given,
+      family: payload.name?.family
+    };
+    return transport("users.create", input, signal, () => directCreateUser(token, envId, payload, { signal }));
+  }
+  function setUserEnabled(token, envId, userId, enabled, { signal } = {}) {
+    return transport("users.set_enabled", { envId, userId, enabled }, signal, () => directSetUserEnabled(token, envId, userId, enabled, { signal }));
+  }
+  function listUserDevices(token, envId, userId, { signal } = {}) {
+    return transport("users.devices.list", { envId, userId }, signal, () => directListUserDevices(token, envId, userId, { signal }));
+  }
+  function deleteUserDevice(token, envId, userId, deviceId, { signal } = {}) {
+    return transport("users.devices.delete", { envId, userId, deviceId }, signal, () => directDeleteUserDevice(token, envId, userId, deviceId, { signal }));
+  }
+  function listPopulations(token, envId, { signal } = {}) {
+    return transport("populations.list", { envId }, signal, () => directListPopulations(token, envId, { signal }));
+  }
+  function createPopulation(token, envId, payload, { signal } = {}) {
+    return transport("populations.create", { envId, ...payload }, signal, () => directCreatePopulation(token, envId, payload, { signal }));
+  }
+  function readAllApplications(token, envId, { signal, limit } = {}) {
+    return transport("applications.list", { envId, limit }, signal, () => directReadAllApplications(token, envId, { signal, limit }));
+  }
+  function getApplication(token, envId, applicationId, { signal } = {}) {
+    return transport("applications.get", { envId, applicationId }, signal, () => directGetApplication(token, envId, applicationId, { signal }));
+  }
+  function updateApplication(token, envId, applicationId, patch, { signal } = {}) {
+    return transport("applications.set_enabled", { envId, applicationId, enabled: patch.enabled }, signal, () => directUpdateApplication(token, envId, applicationId, patch, { signal }));
+  }
+  function createOidcWebApp(token, envId, payload, { signal } = {}) {
+    return transport("applications.create", { envId, name: payload.name, ...payload }, signal, () => directCreateOidcWebApp(token, envId, payload, { signal }));
+  }
+  function createApplicationGrant(token, envId, applicationId, resourceId, scopeIds, { signal } = {}) {
+    return transport("applications.grants.create", { envId, applicationId, resourceId, scopeIds }, signal, () => directCreateApplicationGrant(token, envId, applicationId, resourceId, scopeIds, { signal }));
+  }
+  function readAllResources(token, envId, { expandScopes = false, signal } = {}) {
+    return transport("resources.list", { envId, expandScopes }, signal, () => directReadAllResources(token, envId, { expandScopes, signal }));
+  }
+  function readResourceScopes(token, envId, resourceId, { signal } = {}) {
+    return transport("resources.scopes.list", { envId, resourceId }, signal, () => directReadResourceScopes(token, envId, resourceId, { signal }));
+  }
+  function readAuditActivities(token, envId, { signal, limit, filter, cursor } = {}) {
+    return transport("audit.activities.list", { envId, limit, filter, cursor }, signal, () => directReadAuditActivities(token, envId, { signal, limit, filter, cursor }));
+  }
+
   function requireSession() {
-    if (!state.auth.session?.accessToken) {
-      return { ok: false, error: "No access token available. Sign in again." };
+    if (!state.auth.session?.accessToken && !state.auth.session?.brokerToken) {
+      return { ok: false, error: "No session credential available. Sign in again." };
     }
     return null;
   }
@@ -169,7 +242,10 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
   }
 
   function credential() {
-    return { token: state.auth.session.accessToken, envId: state.p1.selectedEnvId };
+    return {
+      token: state.auth.session.brokerToken || state.auth.session.accessToken,
+      envId: state.p1.selectedEnvId
+    };
   }
 
   async function loadEnvData() {
@@ -217,7 +293,7 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     render();
 
     try {
-      const envs = await readAllEnvironments(state.auth.session.accessToken);
+      const envs = await readAllEnvironments(state.auth.session.brokerToken || state.auth.session.accessToken);
       state.p1.environments = envs;
 
       const currentSelectionStillValid = envs.some((e) => e.id === state.p1.selectedEnvId);
@@ -274,7 +350,9 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     }
 
     try {
-      const userInfo = await fetchUserInfo(state.auth.session);
+      const userInfo = state.auth.session.brokerToken
+        ? await brokerOperation(state.auth.session.brokerToken, "identity.userinfo", {})
+        : await fetchUserInfo(state.auth.session);
       state.auth.session.userInfo = userInfo;
       saveOidcSession(state.auth.session);
       render();
@@ -593,7 +671,7 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
   async function envList(args, signal) {
     const guard = requireSession();
     if (guard) return guard;
-    const token = state.auth.session.accessToken;
+    const token = state.auth.session.brokerToken || state.auth.session.accessToken;
     const envs = await readAllEnvironments(token, { signal });
     state.p1.environments = envs;
     render();
@@ -668,7 +746,7 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
   async function envCreate(args, signal) {
     const guard = requireSession();
     if (guard) return guard;
-    const token = state.auth.session.accessToken;
+    const token = state.auth.session.brokerToken || state.auth.session.accessToken;
 
     const name = String(args.name || "").trim();
     if (!name) {
