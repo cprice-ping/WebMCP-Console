@@ -117,6 +117,8 @@ const auditListOutputSchema = {
     ok: { type: "boolean" },
     error: { type: "string" },
     count: { type: "number" },
+    has_more: { type: "boolean" },
+    next_cursor: { type: "string" },
     activities: { type: "array", items: { type: "object" } }
   },
   required: ["ok"]
@@ -161,7 +163,7 @@ const ENVIRONMENT_TOOL_TEMPLATES = [
   {
     name: "audit.search",
     title: "Review audit activity",
-    description: "Review PingOne audit events in the active environment for sign-in history, configuration changes, and troubleshooting. Filter by time range and/or event type (for example USER.CREATED, USER.UPDATED, PASSWORD.CHECK_FAILED); omit filters for the latest events.",
+    description: "Review PingOne audit events in the active environment for sign-in history, configuration changes, and troubleshooting. Filter by time range and/or event type (for example USER.CREATED, USER.UPDATED, PASSWORD.CHECK_FAILED); omit filters for the latest events. Each page returns at most 200 events; when has_more is true, repeat with next_cursor and the same filters to collect the full range.",
     inputSchema: {
       type: "object",
       properties: {
@@ -179,7 +181,11 @@ const ENVIRONMENT_TOOL_TEMPLATES = [
         },
         limit: {
           type: "number",
-          description: "Maximum events to return (1-200). Defaults to 25."
+          description: "Maximum events per page (1-200, PingOne's page maximum). Defaults to 25. Use next_cursor for further pages."
+        },
+        cursor: {
+          type: "string",
+          description: "Optional next_cursor from a previous audit.search response. Repeat the same time/type filters with it."
         }
       },
       additionalProperties: false

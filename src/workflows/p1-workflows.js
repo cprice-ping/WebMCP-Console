@@ -610,24 +610,20 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     if (guard) return guard;
     const { token, envId } = credential();
 
-    const bounds = {};
-    for (const param of ["since", "until"]) {
+    const clauses = [];
+    for (const [param, operator] of [["since", "ge"], ["until", "lt"]]) {
       const value = String(args[param] || "").trim();
       if (!value) continue;
       const timestamp = new Date(value);
       if (Number.isNaN(timestamp.getTime())) {
         return { ok: false, error: `${param} must be a valid ISO 8601 date or timestamp (for example 2026-12-01 or 2026-12-01T00:00:00Z).` };
       }
-      bounds[param] = timestamp.toISOString();
+      clauses.push(`recordedAt ${operator} "${timestamp.toISOString()}"`);
     }
 
-    // PingOne applies an implicit trailing-24h window when a bound is absent.
-    // Make open-ended ranges explicit: since → now, beginning-of-time → until,
-    // and all available history when neither bound is supplied.
-    const clauses = [
-      `recordedAt ge "${bounds.since || "1970-01-01T00:00:00.000Z"}"`,
-      `recordedAt lt "${bounds.until || new Date().toISOString()}"`
-    ];
+    // Omit absent bounds rather than inventing sentinels: PingOne rejects
+    // filter ranges beyond two years, and defaults to its latest events when
+    // neither bound is present.
 
     const eventType = String(args.eventType || "").trim();
     if (eventType) {
@@ -636,16 +632,22 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
 
     const filter = clauses.join(" and ");
     const limit = clampLimit(args.limit, 25, 200);
-    const activities = await readAuditActivities(token, envId, {
+    const cursor = String(args.cursor || "").trim() || undefined;
+    const { activities, nextCursor } = await readAuditActivities(token, envId, {
       signal,
       limit,
-      filter: filter || undefined
+      filter: filter || undefined,
+      cursor
     });
 
     return {
       ok: true,
-      message: `${activities.length} audit event(s) in the active environment.`,
+      message: nextCursor
+        ? `${activities.length} audit event(s) returned; more are available. Call audit.search again with next_cursor (and the same filters) for the next page.`
+        : `${activities.length} audit event(s) in this page; no more matching events.`,
       count: activities.length,
+      has_more: Boolean(nextCursor),
+      ...(nextCursor ? { next_cursor: nextCursor } : {}),
       ...(filter ? { filter } : {}),
       activities: activities.map(trimActivity)
     };

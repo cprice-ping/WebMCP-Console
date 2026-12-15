@@ -69,6 +69,8 @@ npm run build
 | `env.create` | `pingcli pingone environments create` | no |
 | `audit.search` | (GET `.../environments/{id}/activities`) | yes |
 
+`audit.search` returns up to 200 events per page. When `has_more` is true, pass the returned `next_cursor` with the same filters to retrieve the next page — large ranges are never silently truncated.
+
 Tools for deployments, feature flags, rollback, cluster scaling, secret rotation, and maintenance mode from earlier versions have been removed: those are not PingOne Admin Console or PingOne API operations.
 
 ## Agent sign-in with CIBA (`ciba_login`)
