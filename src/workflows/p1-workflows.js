@@ -610,16 +610,24 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     if (guard) return guard;
     const { token, envId } = credential();
 
-    const clauses = [];
-    for (const [param, operator] of [["since", "ge"], ["until", "lt"]]) {
+    const bounds = {};
+    for (const param of ["since", "until"]) {
       const value = String(args[param] || "").trim();
       if (!value) continue;
       const timestamp = new Date(value);
       if (Number.isNaN(timestamp.getTime())) {
         return { ok: false, error: `${param} must be a valid ISO 8601 date or timestamp (for example 2026-12-01 or 2026-12-01T00:00:00Z).` };
       }
-      clauses.push(`recordedAt ${operator} "${timestamp.toISOString()}"`);
+      bounds[param] = timestamp.toISOString();
     }
+
+    // PingOne applies an implicit trailing-24h window when a bound is absent.
+    // Make open-ended ranges explicit: since → now, beginning-of-time → until,
+    // and all available history when neither bound is supplied.
+    const clauses = [
+      `recordedAt ge "${bounds.since || "1970-01-01T00:00:00.000Z"}"`,
+      `recordedAt lt "${bounds.until || new Date().toISOString()}"`
+    ];
 
     const eventType = String(args.eventType || "").trim();
     if (eventType) {
