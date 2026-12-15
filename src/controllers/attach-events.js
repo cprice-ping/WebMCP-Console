@@ -3,6 +3,7 @@ import {
   cibaStatus,
   cibaPickupToken,
   toOidcSession,
+  getPendingCibaRequestId,
   clearPendingCibaRequestId,
   setPendingCibaRequestId
 } from "../ciba-broker.js";
@@ -25,9 +26,9 @@ export function attachEvents({
   render,
   workflows,
   saveLastEnvId,
+  signOut,
   saveOidcConfig,
   buildAuthorizationUrl,
-  clearOidcSession,
   addActivity
 }) {
   const navButtons = app.querySelectorAll("[data-nav-page]");
@@ -102,12 +103,17 @@ export function attachEvents({
 
   // UI-side CIBA polling: same broker, human-friendly completion.
   function pollCibaForUi(requestId, attempt = 0) {
-    if (attempt > 60 || state.auth.session) return;
+    if (attempt > 60 || state.auth.session || getPendingCibaRequestId() !== requestId) return;
     setTimeout(async () => {
       try {
+        if (state.auth.session || getPendingCibaRequestId() !== requestId) return;
         const status = await cibaStatus(requestId);
+        if (getPendingCibaRequestId() !== requestId) return;
         if (status.status === "approved") {
           const token = await cibaPickupToken(requestId);
+          // Sign-out can happen while either request is in flight; never
+          // resurrect a session from an approval polling after logout.
+          if (state.auth.session || getPendingCibaRequestId() !== requestId) return;
           state.auth.session = toOidcSession(token);
           saveOidcSession(state.auth.session);
           clearPendingCibaRequestId();
@@ -138,14 +144,7 @@ export function attachEvents({
   const signOutButton = app.querySelector("[data-signout]");
   if (signOutButton) {
     signOutButton.addEventListener("click", async () => {
-      clearPendingCibaRequestId();
-      clearOidcSession();
-      state.auth.session = null;
-      state.auth.status = "Signed out.";
-      addActivity({ tool: "auth.signout", result: "Session cleared from browser storage." });
-      render();
-      // Swap the registered tool set: console tools out, CIBA sign-in pair in.
-      await registry.unregisterAll();
+      await signOut();
     });
   }
 

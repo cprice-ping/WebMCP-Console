@@ -133,7 +133,13 @@ const signoutToolHandlers = {
 
     if (status.status === "approved") {
       try {
+        if (getPendingCibaRequestId() !== requestId) {
+          return { signed_in: false, status: "cancelled", detail: "This CIBA request was cleared by sign-out. Start a new ciba_login to sign in." };
+        }
         const token = await cibaPickupToken(requestId);
+        if (getPendingCibaRequestId() !== requestId) {
+          return { signed_in: false, status: "cancelled", detail: "This CIBA request was cleared by sign-out. Start a new ciba_login to sign in." };
+        }
         const session = toOidcSession(token);
         state.auth.session = session;
         saveOidcSession(session);
@@ -187,6 +193,29 @@ const signoutToolHandlers = {
   }
 };
 
+// Shared by the sign-out button and console.logout. Remove every local
+// credential and cached identity record before exposing the sign-in tools;
+// no old session or in-flight CIBA request can survive the transition.
+async function signOut() {
+  clearPendingCibaRequestId();
+  clearOidcSession();
+  state.pendingCibaEmail = "";
+  state.auth.session = null;
+  state.auth.status = "Signed out.";
+  state.p1.environments = [];
+  state.p1.users = null;
+  state.p1.applications = null;
+  state.p1.populations = null;
+  addActivity({ tool: "console.logout", result: "Session cleared from browser storage." });
+  render();
+  await registry.unregisterAll();
+  return {
+    ok: true,
+    signed_in: false,
+    message: "Signed out. The local session and CIBA state were destroyed; a fresh ciba_login or human sign-in is required before further console operations."
+  };
+}
+
 const registry = new WebMCPToolRegistry({
   getPage: () => state.activePage,
   setPage: (page) => {
@@ -205,6 +234,7 @@ const registry = new WebMCPToolRegistry({
   },
   toolHandlers: workflows.toolHandlers,
   signoutToolHandlers: signoutToolHandlers,
+  logoutHandler: signOut,
   isAuthenticated: () => Boolean(state.auth.session),
   onRegisteredSetChange: (names) => {
     state.webmcp.registeredTools = names;
@@ -239,9 +269,9 @@ function render() {
     render,
     workflows,
     saveLastEnvId,
+    signOut,
     saveOidcConfig,
     buildAuthorizationUrl,
-    clearOidcSession,
     addActivity
   });
 }

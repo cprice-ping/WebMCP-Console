@@ -67,6 +67,14 @@ const SELECT_ENVIRONMENT_TOOL = {
   annotations: { readOnlyHint: true }
 };
 
+const LOGOUT_TOOL = {
+  name: "console.logout",
+  title: "Sign out and destroy the session",
+  description: "Sign out of this console. Destroys the persisted browser session (including its tokens and CIBA state), unregisters every console tool, and exposes only ciba_login/auth_status. A fresh ciba_login or human sign-in is required before any further console operation.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: false, consequentialHint: true }
+};
+
 const userListOutputSchema = {
   type: "object",
   properties: {
@@ -428,7 +436,7 @@ const AUTH_STATUS_TOOL = {
 
 const SIGNOUT_TOOLS = [CIBA_LOGIN_TOOL, AUTH_STATUS_TOOL];
 
-const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL, ...ENVIRONMENT_TOOL_TEMPLATES];
+const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL, LOGOUT_TOOL, ...ENVIRONMENT_TOOL_TEMPLATES];
 
 // PingOne sidebar structure: Directory (Users, Populations),
 // Connections (Applications), plus org-level Environments.
@@ -464,13 +472,14 @@ export function pageLabel(pageId) {
 }
 
 export class WebMCPToolRegistry {
-  constructor({ getPage, setPage, getEnvironments, setEnvironment, toolHandlers, signoutToolHandlers, isAuthenticated, onRegisteredSetChange }) {
+  constructor({ getPage, setPage, getEnvironments, setEnvironment, toolHandlers, signoutToolHandlers, logoutHandler, isAuthenticated, onRegisteredSetChange }) {
     this.getPage = getPage;
     this.setPage = setPage;
     this.getEnvironments = getEnvironments;
     this.setEnvironment = setEnvironment;
     this.toolHandlers = toolHandlers || {};
     this.signoutToolHandlers = signoutToolHandlers || {};
+    this.logoutHandler = logoutHandler || null;
     this.isAuthenticated = isAuthenticated || (() => false);
     this.onRegisteredSetChange = onRegisteredSetChange;
     this.modelContext = null;
@@ -648,6 +657,11 @@ export class WebMCPToolRegistry {
   }
 
   async runTool(name, args, signal) {
+    if (name === LOGOUT_TOOL.name) {
+      return typeof this.logoutHandler === "function"
+        ? this.logoutHandler(args, signal)
+        : { ok: false, error: "Sign-out is not configured in this console." };
+    }
     if (name === CIBA_LOGIN_TOOL.name) {
       const handler = this.signoutToolHandlers["ciba_login"];
       return typeof handler === "function" ? handler(args, signal) : { ok: false, error: "CIBA sign-in is not configured in this console." };

@@ -43,7 +43,7 @@ npm run build
 ## Notes on WebMCP behavior
 
 - If `document.modelContext` is available (secure context + compliant browser), tools are registered using the spec API. `navigator.modelContext` was removed in Chromium 150; this app targets the current draft instead.
-- `console.open_page`, `console.select_environment`, `env.list`, `env.create`, and `audit.search` are always registered while signed in — on every page.
+- `console.open_page`, `console.select_environment`, `console.logout`, `env.list`, `env.create`, and `audit.search` are always registered while signed in — on every page.
 - Navigating pages unregisters the old page's tools by aborting their `AbortController`, then registers the new page's tools and signals agents with `document.modelContext.waitForToolsUntil()`.
 - Each tool is defined using the `ModelContextTool` shape (name, title, description, inputSchema, optional outputSchema, execute, annotations).
 - `execute(input, { signal })` returns JSON-serializable data. Expected failures are returned as `{ ok: false, error }` payloads (thrown error messages don't reach the agent); only cancellation is re-thrown.
@@ -55,6 +55,7 @@ npm run build
 |---|---|---|
 | `console.open_page` | — | yes |
 | `console.select_environment` | — | yes |
+| `console.logout` | — | no |
 | `user.search` | `pingcli pingone users list --environment-id` | yes |
 | `user.create` | `pingcli pingone users create --population-id` | no |
 | `user.set_enabled` | (PUT `.../users/{id}/enabled`) | no |
