@@ -155,3 +155,15 @@ export async function listResourceScopes(accessToken, envId, resourceId, { apiBa
   const data = await _call(accessToken, "GET", `${apiBase}/environments/${envId}/resources/${resourceId}/scopes`, undefined, { signal });
   return collection(data, "scopes");
 }
+
+// ---- Audit activities ----
+
+// GET /environments/{envId}/activities. Optional SCIM-style filter, e.g.
+// recordedAt ge "2026-12-01T00:00:00Z" and action.type eq "USER.CREATED".
+export async function listAuditActivities(accessToken, envId, { apiBase = DEFAULT_API_BASE, signal, limit, filter } = {}) {
+  const url = new URL(`${apiBase}/environments/${envId}/activities`);
+  if (limit !== undefined) url.searchParams.set("limit", String(limit));
+  if (filter) url.searchParams.set("filter", filter);
+  const data = await _call(accessToken, "GET", url.toString(), undefined, { signal });
+  return collection(data, "activities");
+}

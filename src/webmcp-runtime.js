@@ -111,6 +111,19 @@ const environmentListOutputSchema = {
   required: ["ok"]
 };
 
+const auditListOutputSchema = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+    count: { type: "number" },
+    activities: { type: "array", items: { type: "object" } }
+  },
+  required: ["ok"]
+};
+
+// Environment-wide tools belong on EVERY page: agents must be able to list
+// environments and review audit activity without first navigating away.
 const ENVIRONMENT_TOOL_TEMPLATES = [
   {
     name: "env.list",
@@ -144,11 +157,39 @@ const ENVIRONMENT_TOOL_TEMPLATES = [
       additionalProperties: false
     },
     annotations: { readOnlyHint: false, consequentialHint: true }
+  },
+  {
+    name: "audit.search",
+    title: "Review audit activity",
+    description: "Review PingOne audit events in the active environment for sign-in history, configuration changes, and troubleshooting. Filter by time range and/or event type (for example USER.CREATED, USER.UPDATED, PASSWORD.CHECK_FAILED); omit filters for the latest events.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: {
+          type: "string",
+          description: "Optional inclusive start as an ISO 8601 date or timestamp, e.g. 2026-12-01T00:00:00Z."
+        },
+        until: {
+          type: "string",
+          description: "Optional exclusive end as an ISO 8601 date or timestamp."
+        },
+        eventType: {
+          type: "string",
+          description: "Optional exact PingOne audit action type, e.g. USER.CREATED or PASSWORD.CHECK_FAILED."
+        },
+        limit: {
+          type: "number",
+          description: "Maximum events to return (1-200). Defaults to 25."
+        }
+      },
+      additionalProperties: false
+    },
+    outputSchema: auditListOutputSchema,
+    annotations: { readOnlyHint: true }
   }
 ];
 
 const CONTEXT_TOOL_TEMPLATES = {
-  overview: ENVIRONMENT_TOOL_TEMPLATES,
   users: [
     {
       name: "user.search",
@@ -337,8 +378,7 @@ const CONTEXT_TOOL_TEMPLATES = {
       },
       annotations: { readOnlyHint: false, consequentialHint: true }
     }
-  ],
-  environments: ENVIRONMENT_TOOL_TEMPLATES
+  ]
 };
 
 // Sign-in tools for agent-only contexts. The OIDC redirect needs this tab to
@@ -382,7 +422,7 @@ const AUTH_STATUS_TOOL = {
 
 const SIGNOUT_TOOLS = [CIBA_LOGIN_TOOL, AUTH_STATUS_TOOL];
 
-const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL];
+const ALWAYS_ON_TOOLS = [OPEN_PAGE_TOOL, SELECT_ENVIRONMENT_TOOL, ...ENVIRONMENT_TOOL_TEMPLATES];
 
 // PingOne sidebar structure: Directory (Users, Populations),
 // Connections (Applications), plus org-level Environments.
@@ -619,7 +659,8 @@ export class WebMCPToolRegistry {
 
     const page = this.getPage();
     const onCurrentPage = (CONTEXT_TOOL_TEMPLATES[page] || []).some((template) => template.name === name);
-    if (!onCurrentPage) {
+    const isAlwaysOn = ALWAYS_ON_TOOLS.some((template) => template.name === name);
+    if (!onCurrentPage && !isAlwaysOn) {
       const ownerPages = Object.keys(CONTEXT_TOOL_TEMPLATES).filter((key) =>
         CONTEXT_TOOL_TEMPLATES[key].some((template) => template.name === name)
       );

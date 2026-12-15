@@ -10,6 +10,7 @@ export {
   getApplication,
   getUser as readUserById,
   listApplications as readAllApplications,
+  listAuditActivities as readAuditActivities,
   listEnvironments as readAllEnvironments,
   listPopulations,
   listResources as readAllResources,

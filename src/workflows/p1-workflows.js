@@ -9,6 +9,7 @@ import {
   listPopulations,
   listUserDevices,
   readAllApplications,
+  readAuditActivities,
   readAllEnvironments,
   readAllResources,
   readAllUsers,
@@ -100,6 +101,31 @@ function trimEnvironment(env) {
     region: env.region ?? "",
     createdAt: env.createdAt ?? ""
   };
+}
+
+// Audit events are also large HAL documents; keep the review-relevant fields.
+function trimActivity(activity) {
+  return {
+    id: activity.id,
+    recordedAt: activity.recordedAt ?? "",
+    actionType: activity.action?.type ?? "",
+    description: activity.action?.description ?? activity.result?.description ?? "",
+    result: activity.result?.status ?? "",
+    correlationId: activity.correlationId ?? "",
+    actorClientId: activity.actors?.client?.id ?? "",
+    actorUserId: activity.actors?.user?.id ?? "",
+    resources: Array.isArray(activity.resources)
+      ? activity.resources.map((resource) => ({
+          type: resource.type ?? "",
+          id: resource.id ?? "",
+          name: resource.name ?? ""
+        }))
+      : []
+  };
+}
+
+function quoteFilterValue(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
 function parseAbsoluteRedirectUri(value) {
@@ -579,6 +605,44 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
     };
   }
 
+  async function auditSearch(args, signal) {
+    const guard = requireSession() || requireEnvironment();
+    if (guard) return guard;
+    const { token, envId } = credential();
+
+    const clauses = [];
+    for (const [param, operator] of [["since", "ge"], ["until", "lt"]]) {
+      const value = String(args[param] || "").trim();
+      if (!value) continue;
+      const timestamp = new Date(value);
+      if (Number.isNaN(timestamp.getTime())) {
+        return { ok: false, error: `${param} must be a valid ISO 8601 date or timestamp (for example 2026-12-01 or 2026-12-01T00:00:00Z).` };
+      }
+      clauses.push(`recordedAt ${operator} "${timestamp.toISOString()}"`);
+    }
+
+    const eventType = String(args.eventType || "").trim();
+    if (eventType) {
+      clauses.push(`action.type eq "${quoteFilterValue(eventType)}"`);
+    }
+
+    const filter = clauses.join(" and ");
+    const limit = clampLimit(args.limit, 25, 200);
+    const activities = await readAuditActivities(token, envId, {
+      signal,
+      limit,
+      filter: filter || undefined
+    });
+
+    return {
+      ok: true,
+      message: `${activities.length} audit event(s) in the active environment.`,
+      count: activities.length,
+      ...(filter ? { filter } : {}),
+      activities: activities.map(trimActivity)
+    };
+  }
+
   async function envCreate(args, signal) {
     const guard = requireSession();
     if (guard) return guard;
@@ -623,7 +687,8 @@ export function createP1Workflows({ state, render, addActivity, saveLastEnvId })
       "app.create_oidc_web_app": appCreateOidcWebApp,
       "app.set_enabled": appSetEnabled,
       "env.list": envList,
-      "env.create": envCreate
+      "env.create": envCreate,
+      "audit.search": auditSearch
     }
   };
 }
