@@ -6,6 +6,7 @@ import {
   cibaStart,
   cibaStatus,
   cibaCreateSession,
+  completeInteractiveLogin,
   toConsoleSession,
   brokerLogout,
   getPendingCibaRequestId,
@@ -138,16 +139,7 @@ const signoutToolHandlers = {
         if (getPendingCibaRequestId() !== requestId) {
           return { signed_in: false, status: "cancelled", detail: "This CIBA request was cleared by sign-out. Start a new ciba_login to sign in." };
         }
-        const session = toConsoleSession(brokerSession);
-        state.auth.session = session;
-        saveSession(session);
-        clearPendingCibaRequestId();
-        addActivity({ tool: "ciba_login", result: "Approved — broker session established." });
-
-        await workflows.hydrateUserIdentity();
-        await workflows.loadEnvironments();
-        await registry.syncForAuthState();
-        render();
+        await establishBrokerSession(brokerSession, "Approved — broker session established.");
 
         return {
           status: "approved",
@@ -190,6 +182,20 @@ const signoutToolHandlers = {
     return { status: status.status, error: status.error, detail: "Terminal state — start a new ciba_login if needed." };
   }
 };
+
+async function establishBrokerSession(response, activityResult) {
+  const session = toConsoleSession(response);
+  state.auth.session = session;
+  saveSession(session);
+  clearPendingCibaRequestId();
+  state.pendingCibaEmail = "";
+  addActivity({ tool: session.authMode === "browser_oidc" ? "browser_oidc" : "ciba_login", result: activityResult });
+  await workflows.hydrateUserIdentity();
+  await workflows.loadEnvironments();
+  await registry.syncForAuthState();
+  render();
+  return session;
+}
 
 // Shared by the sign-out button and console.logout. Remove every local
 // credential and cached identity record before exposing the sign-in tools;
@@ -287,7 +293,30 @@ function render() {
 async function bootstrap() {
   render();
 
-  if (state.auth.session) {
+  // The browser carries only a one-time code and state back from PingOne.
+  // The broker holds the PKCE verifier and performs the public-client token
+  // exchange. Remove callback parameters regardless of the exchange outcome.
+  const callback = new URL(window.location.href);
+  const code = callback.searchParams.get("code");
+  const callbackState = callback.searchParams.get("state");
+  const callbackError = callback.searchParams.get("error");
+  if ((code && callbackState) || callbackError) {
+    try {
+      if (!code || !callbackState) {
+        throw new Error(callback.searchParams.get("error_description") || callbackError || "Sign-in was denied.");
+      }
+      const response = await completeInteractiveLogin(code, callbackState);
+      await establishBrokerSession(response, "Interactive broker session established.");
+      state.auth.status = "Signed in with PingOne.";
+    } catch (error) {
+      state.auth.session = null;
+      clearSession();
+      state.auth.status = `Interactive sign-in failed: ${error.message}`;
+    } finally {
+      for (const key of ["code", "state", "error", "error_description"]) callback.searchParams.delete(key);
+      history.replaceState({}, document.title, callback.href);
+    }
+  } else if (state.auth.session) {
     await workflows.hydrateUserIdentity();
     await workflows.loadEnvironments();
   }

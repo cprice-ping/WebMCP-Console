@@ -1,4 +1,4 @@
-// CIBA broker client for the WebMCP Admin Console.
+// Broker clients for both sign-in journeys to the WebMCP Admin Console.
 //
 // The tab NEVER navigates during a CIBA ceremony — the only waiting
 // primitive is HTTP polling of the broker. auth_req_id and all PingOne tokens
@@ -91,6 +91,19 @@ export async function cibaCreateSession(requestId) {
   });
 }
 
+// Interactive browser OIDC: the broker owns PKCE state/verifiers. A navigation
+// returns only code+state; their exchange remains a server-to-server operation.
+export async function beginInteractiveLogin() {
+  return brokerFetch("/api/auth/oidc/start", { method: "POST", body: "{}" });
+}
+
+export async function completeInteractiveLogin(code, state) {
+  return brokerFetch("/api/auth/oidc/complete", {
+    method: "POST",
+    body: JSON.stringify({ code, state })
+  });
+}
+
 // Execute one of the broker's closed operation handlers. This credential is
 // intentionally visible to the tab: it authorizes only these same operations,
 // and is not accepted by the PingOne Admin API.
@@ -118,7 +131,7 @@ export function toConsoleSession(response) {
     scope: response.scope || "openid profile email",
     brokerToken: response.session_token || "",
     expiresAt: response.expires_at ? Date.parse(response.expires_at) : null,
-    authMode: "ciba",
+    authMode: response.auth_mode || "ciba",
     ...(response.profile ? { userInfo: response.profile } : {})
   };
 }

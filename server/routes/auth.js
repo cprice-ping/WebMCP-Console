@@ -18,7 +18,8 @@
 
 import { Router } from "express";
 import { randomUUID } from "crypto";
-import { createBrokerSession, destroyBrokerSession } from "../session-store.js";
+import { destroyBrokerSession } from "../session-store.js";
+import { sessionResponse } from "../lib/session-response.js";
 
 const router = Router();
 
@@ -337,20 +338,6 @@ function decodeSub(idToken) {
   return decodeClaims(idToken)?.sub || null;
 }
 
-function profileFromIdToken(idToken) {
-  const claims = decodeClaims(idToken);
-  if (!claims?.sub) return null;
-  return {
-    sub: claims.sub,
-    preferred_username: claims.preferred_username || claims.email || "",
-    username: claims.preferred_username || claims.email || "",
-    email: claims.email || "",
-    name: claims.name || "",
-    given_name: claims.given_name || "",
-    family_name: claims.family_name || ""
-  };
-}
-
 function maskSubject(sub) {
   if (!sub || typeof sub !== "string") return "(unknown)";
   return `${sub.slice(0, 8)}…(${sub.length})`;
@@ -374,27 +361,18 @@ router.post("/token", (req, res) => {
   }
 
   const tokenResponse = entry.token;
-  const profile = profileFromIdToken(tokenResponse.id_token);
   const envId = process.env.PINGONE_ENVIRONMENT_ID ||
     (process.env.PINGONE_AS_BASE || "").match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1] || "";
-  const session = createBrokerSession({
-    tokenResponse,
+  const response = sessionResponse(tokenResponse, {
     envId,
     clientId: cibaClientId(),
-    profile
+    channel: "ciba"
   });
   entry.token = null;
   entry.state = "consumed";
   console.log(`[auth] broker session established — request_id: ${requestId}`);
 
-  return res.json({
-    session_token: session.sessionToken,
-    expires_at: new Date(session.expiresAt).toISOString(),
-    env_id: envId,
-    client_id: cibaClientId(),
-    scope: tokenResponse.scope || "openid profile email",
-    profile
-  });
+  return res.json(response);
 });
 
 // Revoke the server-side session. The client clears its local session copy

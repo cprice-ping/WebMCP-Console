@@ -65,10 +65,14 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
         <div class="login-box">
           <header class="login-header">
             <h1>PingOne Admin Console</h1>
-            <p>Sign in with a push approval to your device</p>
+            <p>Choose an interactive or push-approval sign-in</p>
           </header>
           <section class="login-form-panel">
-            <h2>Sign in with CIBA</h2>
+            <h2>Sign in with PingOne</h2>
+            <p class="auth-note">Interactive browser sign-in using Authorization Code + PKCE. The broker performs the public-client exchange and keeps all PingOne tokens server-side.</p>
+            <button type="button" class="login-button" data-oidc-login>Login with PingOne</button>
+            <hr class="login-divider" />
+            <h2>Or sign in with CIBA</h2>
             <p class="auth-note">An approval request is sent to your device — no redirect. Used by the <code>ciba_login</code> WebMCP tool; requires the CIBA broker to be running.</p>
             ${pendingCiba}
             <form data-ciba-form="true" class="auth-form">

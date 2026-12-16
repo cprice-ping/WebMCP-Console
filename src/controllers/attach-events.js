@@ -2,6 +2,7 @@ import {
   cibaStart,
   cibaStatus,
   cibaCreateSession,
+  beginInteractiveLogin,
   toConsoleSession,
   getPendingCibaRequestId,
   clearPendingCibaRequestId,
@@ -51,6 +52,22 @@ export function attachEvents({
       state.p1.populations = null;
       render();
       workflows.loadEnvData();
+    });
+  }
+
+  const oidcLoginButton = app.querySelector("[data-oidc-login]");
+  if (oidcLoginButton) {
+    oidcLoginButton.addEventListener("click", async () => {
+      oidcLoginButton.disabled = true;
+      oidcLoginButton.textContent = "Redirecting to PingOne...";
+      try {
+        const { authorization_url: authorizationUrl } = await beginInteractiveLogin();
+        window.location.assign(authorizationUrl);
+      } catch (error) {
+        state.auth.status = `Interactive sign-in could not start: ${error.message}`;
+        addActivity({ tool: "browser_oidc", result: `Error: ${error.message}` });
+        render();
+      }
     });
   }
 

@@ -24,6 +24,7 @@ import express from "express";
 import cors from "cors";
 import authRouter from "./routes/auth.js";
 import operationsRouter from "./routes/operations.js";
+import oidcRouter from "./routes/oidc.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -51,6 +52,7 @@ app.use(
 
 app.use(express.json());
 app.use("/api/auth", authRouter);
+app.use("/api/auth/oidc", oidcRouter);
 app.use("/api/operations", operationsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

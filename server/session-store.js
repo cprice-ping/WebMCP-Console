@@ -5,13 +5,14 @@ import { randomUUID } from "crypto";
 // posture. Nothing in this map is ever serialized to the browser.
 const sessions = new Map();
 
-export function createBrokerSession({ tokenResponse, envId, clientId, profile = null }) {
+export function createBrokerSession({ tokenResponse, envId, clientId, channel = "unknown", profile = null }) {
   const sessionToken = `${randomUUID()}${randomUUID()}`;
   const expiresIn = Math.max(Number(tokenResponse.expires_in) || 3600, 1);
   const session = {
     tokenResponse,
     envId,
     clientId,
+    channel,
     profile,
     expiresAt: Date.now() + expiresIn * 1000
   };
