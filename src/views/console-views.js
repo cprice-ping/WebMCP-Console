@@ -69,7 +69,7 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
           </header>
           <section class="login-form-panel">
             <h2>Sign in with PingOne</h2>
-            <p class="auth-note">Interactive browser sign-in using Authorization Code + PKCE. The broker performs the public-client exchange and keeps all PingOne tokens server-side.</p>
+            <p class="auth-note">Interactive browser sign-in using Authorization Code + PKCE. The broker performs the PKCE exchange and keeps all PingOne tokens server-side.</p>
             <button type="button" class="login-button" data-oidc-login>Login with PingOne</button>
             <hr class="login-divider" />
             <h2>Or sign in with CIBA</h2>

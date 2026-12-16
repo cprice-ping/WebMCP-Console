@@ -87,7 +87,7 @@ The broker holds the client secret, `auth_req_id`, and PingOne token set server-
 
 ## Interactive human sign-in (Authorization Code + PKCE)
 
-The **Login with PingOne** button calls `POST /api/auth/oidc/start`. The broker generates and retains the PKCE verifier, one-time state, and nonce, then returns the PingOne authorization URL using the public `BROWSER_CLIENT_ID`. No client secret is required.
+The **Login with PingOne** button calls `POST /api/auth/oidc/start`. The broker generates and retains the PKCE verifier, one-time state, and nonce, then returns the PingOne authorization URL using the `BROWSER_CLIENT_ID`. Both authentication applications must be **PingOne Worker applications** for Admin API role inheritance/authorization; the interactive journey performs its PKCE code exchange with its Client ID and no client secret.
 
 After PingOne redirects the tab back with `code` + `state`, the SPA sends those values to `POST /api/auth/oidc/complete`. The broker consumes the state, exchanges the code with the stored verifier, validates the ID-token nonce and audience, and returns the same opaque broker-session shape as CIBA. Neither the PKCE verifier nor the resulting PingOne tokens reach the browser.
 
@@ -134,8 +134,10 @@ The ingress host is `webmcp-consoleapi.ping-devops.com` — which is also the de
 
 ### PingOne configuration (Administrators environment)
 
-1. **Interactive browser client** ("WebMCP-Console - SPA") — public Authorization Code + PKCE client `9691a97b-0a88-49d5-b566-44ca4750b244`, with `https://cprice-ping.github.io/WebMCP-Console/` (and the local dev redirect URI) registered. Set `BROWSER_CLIENT_ID` and `BROWSER_REDIRECT_URI` on the broker; **no client secret is used**.
-2. **CIBA client** ("WebMCP-Console - CIBA") — confidential (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env` or the `consoleapi-secrets` k8s secret.
+1. **Interactive browser Worker application** — PingOne Worker application `9691a97b-0a88-49d5-b566-44ca4750b244` configured for Authorization Code + PKCE, with `https://cprice-ping.github.io/WebMCP-Console/` (and the local dev redirect URI) registered. Set `BROWSER_CLIENT_ID` and `BROWSER_REDIRECT_URI` on the broker; the PKCE exchange uses the Client ID and no client secret.
+2. **CIBA Worker application** ("WebMCP-Console - CIBA") — confidential Worker application (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env` or the `consoleapi-secrets` k8s secret.
+
+**Both Client IDs must belong to PingOne Worker applications.** This environment injects/administers the delegated Admin Roles through the Worker application model, and the PingOne Admin API stack authorizes requests through those role bindings. Using a public SPA application instead results in successful sign-in but missing administrative access/environments.
 3. **DaVinci flow** ("WebMCP-Console -- CIBA (Login)") — a CIBA-flow (Settings → CIBA Flow toggle) ending in **Return CIBA Success / Return CIBA Error** connectors: `findUser(loginHint)` → OOB start → email magic link → OOB continue → Recognize `authenticateUser` push → success/error.
 4. **DaVinci app + flow policy** ("WebMCP Console" / "WebMCP - CIBA (Login)", trigger AUTHENTICATION + CIBA) — assigned to the CIBA OIDC client's flow policy.
 5. **openid resource grant** — the CIBA client is granted `openid`, `profile`, `email` scopes.
@@ -150,8 +152,8 @@ The Console UI remains static and runs from Pages. The separately hosted broker 
 
 Broker endpoints:
 
-- `POST /api/auth/oidc/start` — creates server-side interactive PKCE state/verifier/nonce and returns the PingOne authorization URL for the public browser client.
-- `POST /api/auth/oidc/complete` — consumes a one-time code/state pair, performs the public-client code exchange (no client secret), validates nonce/audience, and returns only an opaque broker session.
+- `POST /api/auth/oidc/start` — creates server-side interactive PKCE state/verifier/nonce and returns the PingOne authorization URL for the Worker browser client.
+- `POST /api/auth/oidc/complete` — consumes a one-time code/state pair, performs the PKCE exchange with the Client ID (no client secret), validates nonce/audience, and returns only an opaque broker session.
 - `POST /api/auth/start` — starts a CIBA backchannel authorization; returns only a random `request_id` and the tab-facing poll cadence (`retry_after`).
 - `GET /api/auth/status?request_id=…` — proxy-polls PingOne's CIBA token endpoint honoring the AS's `interval` and `slow_down`; reports `pending` / `approved` / `denied` / `expired` / `error` (and `consumed` after pickup; unknown request IDs return `404`).
 - `POST /api/auth/token` — one-time session establishment; consumes the approved ceremony and returns an opaque `session_token` plus display-safe profile claims, never PingOne tokens.

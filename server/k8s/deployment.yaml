@@ -28,7 +28,8 @@ spec:
               value: "https://cprice-ping.github.io"
             - name: PINGONE_ENVIRONMENT_ID
               value: "2087f9ab-c416-45c4-92f1-22bbc894407c"
-            # Public PKCE client for interactive human sign-in. No secret.
+            # PingOne Worker application for interactive human PKCE sign-in.
+            # Required for Admin Role inheritance; PKCE needs no client secret.
             - name: BROWSER_CLIENT_ID
               value: "9691a97b-0a88-49d5-b566-44ca4750b244"
             - name: BROWSER_REDIRECT_URI

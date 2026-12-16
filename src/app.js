@@ -294,7 +294,7 @@ async function bootstrap() {
   render();
 
   // The browser carries only a one-time code and state back from PingOne.
-  // The broker holds the PKCE verifier and performs the public-client token
+  // The broker holds the PKCE verifier and performs the Worker-client token
   // exchange. Remove callback parameters regardless of the exchange outcome.
   const callback = new URL(window.location.href);
   const code = callback.searchParams.get("code");

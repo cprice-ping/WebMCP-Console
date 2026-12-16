@@ -44,7 +44,7 @@ router.post("/start", (_req, res) => {
   if (!browserClientId() || !redirectUri() || !envId()) {
     return res.status(503).json({
       error: "Interactive sign-in is not configured.",
-      detail: "Set BROWSER_CLIENT_ID, BROWSER_REDIRECT_URI, and PINGONE_ENVIRONMENT_ID. The public PKCE client needs no secret."
+      detail: "Set BROWSER_CLIENT_ID, BROWSER_REDIRECT_URI, and PINGONE_ENVIRONMENT_ID. The interactive PKCE Worker application's Client ID needs no secret here."
     });
   }
   if (transactions.size >= MAX_TRANSACTIONS) {
