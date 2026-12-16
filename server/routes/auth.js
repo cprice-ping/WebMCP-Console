@@ -34,11 +34,17 @@ const pendingRequests = new Map();
 // key (ip:<addr> or email:<addr>) → accepted /start attempt timestamps
 const startAttempts = new Map();
 
+// In-flight /start calls that have passed the pending cap check but have not
+// yet produced a pendingRequests entry. Counted against the cap synchronously
+// so concurrent requests cannot all pass the check before awaiting PingOne.
+let startReservations = 0;
+
 const TOKEN_RETENTION_MS = 5 * 60 * 1000;
 
 function positiveIntEnv(name, fallback) {
   const value = Number(process.env[name]);
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+  const integer = Math.floor(value);
+  return Number.isFinite(integer) && integer >= 1 ? integer : fallback;
 }
 
 function startWindowMs() {
@@ -155,7 +161,7 @@ router.post("/start", async (req, res) => {
   const pendingCount = [...pendingRequests.values()].filter(
     (entry) => entry.state === "pending" || entry.state === "approved"
   ).length;
-  if (pendingCount >= maxPendingRequests()) {
+  if (pendingCount + startReservations >= maxPendingRequests()) {
     res.set("Retry-After", "60");
     return res.status(429).json({
       error: "Too many pending CIBA requests. Try again later.",
@@ -163,6 +169,9 @@ router.post("/start", async (req, res) => {
     });
   }
 
+  // Reserve synchronously before any await; release in finally, after a
+  // successful start has converted the reservation into a pending entry.
+  startReservations += 1;
   recordStartAttempt(ipKey, now);
   recordStartAttempt(emailKey, now);
 
@@ -228,6 +237,8 @@ router.post("/start", async (req, res) => {
   } catch (err) {
     console.error(`[auth] start error: ${err.message}`);
     return res.status(502).json({ error: "Could not reach PingOne CIBA endpoint.", detail: err.message });
+  } finally {
+    startReservations -= 1;
   }
 });
 
