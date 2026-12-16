@@ -105,7 +105,15 @@ The broker is a **BFF capability gateway**, not a PingOne proxy:
 
 Both CIBA and interactive OIDC journeys terminate at the broker: the browser holds only a broker session credential and display-safe profile claims, and every console operation goes through the broker. There is no direct Admin API transport in the SPA.
 
-`npm test` covers both sign-in journeys, operation routing, browser-session shape, broker throttling, WebMCP registration lifecycle, and audit pagination, including assertions that PKCE verifiers and PingOne access, ID, and refresh tokens never appear in broker responses.
+### Logout (channel-specific)
+
+Both channels destroy the server-side broker session immediately, clear the browser's local copy, and make best-effort RFC 7009 requests to `/as/revoke` for the refresh and access tokens. CIBA uses its confidential Worker client authentication; the interactive PKCE client uses its Client ID without a secret.
+
+For an interactive `browser_oidc` session, the broker also returns a short-lived, one-time `end_session_path`. The SPA navigates to `/api/auth/logoff/redirect?state=…`, where the broker maps that opaque state to the server-held ID token and `302`-redirects to PingOne's advertised `/as/signoff` endpoint with `id_token_hint`, `post_logout_redirect_uri`, and `state`. The ID-token hint is never serialized into the WebMCP tool response or localStorage. On return, the SPA validates its pending logout state, removes it from the URL, and shows that console and PingOne logout completed. CIBA sessions never perform this navigation.
+
+The Human Worker application must register the post-logout redirect URI. By default the broker uses `BROWSER_REDIRECT_URI`; set `BROWSER_POST_LOGOUT_REDIRECT_URI` if a separate value is required. This ends the PingOne-hosted OIDC session; any separate federated/upstream IdP logout remains its own concern.
+
+`npm test` covers both sign-in/sign-out journeys, token revocation, one-time IdP signoff redirect state, operation routing, browser-session shape, broker throttling, WebMCP registration lifecycle, and audit pagination, including assertions that PKCE verifiers and PingOne access, ID, and refresh tokens never appear in broker API responses.
 
 ### k8s deploy (broker)
 
@@ -157,7 +165,8 @@ Broker endpoints:
 - `POST /api/auth/start` — starts a CIBA backchannel authorization; returns only a random `request_id` and the tab-facing poll cadence (`retry_after`).
 - `GET /api/auth/status?request_id=…` — proxy-polls PingOne's CIBA token endpoint honoring the AS's `interval` and `slow_down`; reports `pending` / `approved` / `denied` / `expired` / `error` (and `consumed` after pickup; unknown request IDs return `404`).
 - `POST /api/auth/token` — one-time session establishment; consumes the approved ceremony and returns an opaque `session_token` plus display-safe profile claims, never PingOne tokens.
-- `POST /api/auth/logout` — revokes the server-side session for a bearer credential (`{ signed_in: false, revoked }`); an invalid handle still succeeds.
+- `POST /api/auth/logout` — destroys the server-side broker session, requests PingOne token revocation, and returns token-revocation results. Interactive sessions receive a one-time `end_session_path`/`logout_state` for OIDC RP-Initiated Logout; CIBA sessions remain non-navigational. An invalid handle still succeeds.
+- `GET /api/auth/logoff/redirect?state=…` — consumes that one-time state and `302`-redirects the browser to `/as/signoff` with the server-held ID-token hint and registered post-logout redirect URI.
 - `POST /api/operations/:operation` — authenticated with the broker session credential; accepts only the closed, validated operation vocabulary in `server/lib/pingone-operations.js`.
 - `GET /health` — liveness/readiness check.
 

@@ -9,6 +9,9 @@ import {
   completeInteractiveLogin,
   toConsoleSession,
   brokerLogout,
+  brokerLocation,
+  setPendingLogoutState,
+  consumePendingLogoutState,
   getPendingCibaRequestId,
   setPendingCibaRequestId,
   clearPendingCibaRequestId
@@ -202,10 +205,18 @@ async function establishBrokerSession(response, activityResult) {
 // no old session or in-flight CIBA request can survive the transition.
 async function signOut() {
   let brokerSessionRevoked = null;
+  let endSessionUrl = null;
+  let tokenRevocations = [];
+  consumePendingLogoutState();
   if (state.auth.session?.brokerToken) {
     try {
       const result = await brokerLogout(state.auth.session.brokerToken);
       brokerSessionRevoked = Boolean(result?.revoked);
+      tokenRevocations = result?.token_revocation || [];
+      if (result?.end_session_path && result?.logout_state) {
+        setPendingLogoutState(result.logout_state);
+        endSessionUrl = brokerLocation(result.end_session_path);
+      }
     } catch {
       brokerSessionRevoked = false;
     }
@@ -223,13 +234,20 @@ async function signOut() {
   render();
   await registry.unregisterAll();
   const revocationFailed = brokerSessionRevoked === false;
+  const tokenRevocationsFailed = tokenRevocations.filter((entry) => !entry.ok).length;
+  if (endSessionUrl) {
+    window.location.assign(endSessionUrl);
+  }
   return {
     ok: true,
     signed_in: false,
     ...(brokerSessionRevoked !== null ? { broker_session_revoked: brokerSessionRevoked } : {}),
+    ...(tokenRevocations.length ? { token_revocation: tokenRevocations } : {}),
     message: revocationFailed
       ? "Local sign-in state was cleared, but the broker could not confirm session revocation; that server-side session remains usable until it expires."
-      : "Signed out. The local session and CIBA state were destroyed, and any broker session was revoked. A fresh ciba_login or human sign-in is required."
+      : endSessionUrl
+        ? "The broker session was destroyed. Redirecting to PingOne to end the hosted OIDC session."
+        : `Signed out. The local session and CIBA state were destroyed, and the broker session was revoked.${tokenRevocationsFailed ? " Some PingOne token-revocation requests did not complete; see token_revocation." : ""} A fresh ciba_login or human sign-in is required.`
   };
 }
 
@@ -300,6 +318,14 @@ async function bootstrap() {
   const code = callback.searchParams.get("code");
   const callbackState = callback.searchParams.get("state");
   const callbackError = callback.searchParams.get("error");
+  if (!code && callbackState) {
+    const pendingLogoutState = consumePendingLogoutState();
+    if (pendingLogoutState && callbackState === pendingLogoutState) {
+      state.auth.status = "Signed out of the console and PingOne.";
+      callback.searchParams.delete("state");
+      history.replaceState({}, document.title, callback.href);
+    }
+  }
   if ((code && callbackState) || callbackError) {
     try {
       if (!code || !callbackState) {

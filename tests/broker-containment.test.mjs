@@ -51,6 +51,9 @@ test("CIBA keeps PingOne tokens server-side and exposes only bounded broker oper
         scope: "openid profile email"
       });
     }
+    if (String(url).endsWith("/as/revoke")) {
+      return jsonResponse({});
+    }
     if (String(url) === "https://api.pingone.com/v1/environments") {
       return jsonResponse({ _embedded: { environments: [{ id: "env-1", name: "Test env" }] } });
     }
@@ -139,7 +142,19 @@ test("CIBA keeps PingOne tokens server-side and exposes only bounded broker oper
       method: "POST",
       headers: { authorization: `Bearer ${established.body.session_token}` }
     });
-    assert.deepEqual(loggedOut.body, { signed_in: false, revoked: true });
+    assert.equal(loggedOut.body.signed_in, false);
+    assert.equal(loggedOut.body.revoked, true);
+    assert.equal(Object.hasOwn(loggedOut.body, "end_session_path"), false, "CIBA must not request a browser signoff redirect");
+    assert.deepEqual(loggedOut.body.token_revocation, [
+      { hint: "refresh_token", ok: true },
+      { hint: "access_token", ok: true }
+    ]);
+    const revocationCalls = upstreamCalls.filter((call) => call.url.endsWith("/as/revoke"));
+    assert.equal(revocationCalls.length, 2);
+    for (const call of revocationCalls) {
+      assert.ok(call.options.headers.authorization.startsWith("Basic "), "CIBA revocation must use the confidential Worker credentials");
+      assert.equal(call.options.body.get("client_id"), "11111111-1111-4111-8111-222222222222");
+    }
 
     const afterLogout = await localJson("/api/operations/environments.list", {
       method: "POST",

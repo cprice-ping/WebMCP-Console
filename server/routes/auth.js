@@ -18,8 +18,9 @@
 
 import { Router } from "express";
 import { randomUUID } from "crypto";
-import { destroyBrokerSession } from "../session-store.js";
+import { destroyBrokerSession, getBrokerSession } from "../session-store.js";
 import { sessionResponse } from "../lib/session-response.js";
+import { consumeEndSessionUrl, createEndSessionPath, revokeSessionTokens } from "../lib/logout.js";
 
 const router = Router();
 
@@ -375,12 +376,33 @@ router.post("/token", (req, res) => {
   return res.json(response);
 });
 
-// Revoke the server-side session. The client clears its local session copy
-// independently; an already invalid handle is still a successful sign-out.
-router.post("/logout", (req, res) => {
+// Destroy the broker session immediately, then perform best-effort token
+// revocation. Interactive browser-OIDC sessions also receive a one-time
+// broker path that initiates OIDC RP-Initiated Logout at the IdP.
+router.post("/logout", async (req, res) => {
   const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || "");
-  const revoked = match ? destroyBrokerSession(match[1].trim()) : false;
-  return res.json({ signed_in: false, revoked });
+  const sessionToken = match ? match[1].trim() : "";
+  const session = getBrokerSession(sessionToken);
+  const revoked = destroyBrokerSession(sessionToken);
+  const endSession = session ? createEndSessionPath(session) : null;
+  const tokenRevocations = session ? await revokeSessionTokens(session) : [];
+
+  return res.json({
+    signed_in: false,
+    revoked,
+    token_revocation: tokenRevocations,
+    ...(endSession ? { end_session_path: endSession.path, logout_state: endSession.state } : {})
+  });
+});
+
+// The browser carries only an opaque state to this endpoint. The broker maps
+// it to the server-held ID token and performs the actual IdP signoff redirect.
+router.get("/logoff/redirect", (req, res) => {
+  const endSessionUrl = consumeEndSessionUrl(String(req.query.state || ""));
+  if (!endSessionUrl) {
+    return res.status(400).json({ error: "Invalid, expired, or already-used logout state." });
+  }
+  return res.redirect(endSessionUrl);
 });
 
 export default router;

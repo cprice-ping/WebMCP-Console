@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 import oidcRouter from "../server/routes/oidc.js";
+import authRouter from "../server/routes/auth.js";
 import { getBrokerSession } from "../server/session-store.js";
 
 const require = createRequire(new URL("../server/package.json", import.meta.url));
@@ -31,6 +32,7 @@ async function withOidcBroker(options, run) {
   let nonce;
   let verifier;
   let tokenRequest;
+  const revocations = [];
 
   process.env.PINGONE_ENVIRONMENT_ID = "11111111-1111-4111-8111-111111111111";
   process.env.BROWSER_CLIENT_ID = CLIENT_ID;
@@ -38,6 +40,10 @@ async function withOidcBroker(options, run) {
 
   globalThis.fetch = async (url, requestOptions = {}) => {
     if (String(url).startsWith("http://127.0.0.1:")) return originalFetch(url, requestOptions);
+    if (String(url).endsWith("/as/revoke")) {
+      revocations.push(requestOptions);
+      return jsonResponse({});
+    }
     assert.ok(String(url).endsWith("/as/token"), "only the code exchange should call PingOne");
     tokenRequest = requestOptions;
     verifier = requestOptions.body.get("code_verifier");
@@ -59,13 +65,18 @@ async function withOidcBroker(options, run) {
     const app = express();
     app.use(express.json());
     app.use("/api/auth/oidc", oidcRouter);
+    app.use("/api/auth", authRouter);
     await new Promise((resolve) => { server = app.listen(0, "127.0.0.1", resolve); });
-    const local = async (path, body) => {
+    const local = async (path, body, { method = "POST", headers = {}, redirect = "follow" } = {}) => {
       const response = await originalFetch(`http://127.0.0.1:${server.address().port}${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body)
+        method,
+        redirect,
+        headers: { "content-type": "application/json", ...headers },
+        body: method === "POST" ? JSON.stringify(body) : undefined
       });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        return { status: response.status, headers: Object.fromEntries(response.headers), body: null };
+      }
       return { status: response.status, body: await response.json() };
     };
 
@@ -85,7 +96,7 @@ async function withOidcBroker(options, run) {
       code: "one-time-code",
       state: authorizationUrl.searchParams.get("state")
     });
-    await run({ completed, authorizationUrl, local, tokenRequest: () => tokenRequest, verifier: () => verifier });
+    await run({ completed, authorizationUrl, local, revocations, tokenRequest: () => tokenRequest, verifier: () => verifier });
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     globalThis.fetch = originalFetch;
@@ -97,7 +108,7 @@ async function withOidcBroker(options, run) {
 }
 
 test("interactive PKCE login keeps verifier and tokens server-side", async () => {
-  await withOidcBroker({}, async ({ completed, authorizationUrl, local, tokenRequest, verifier }) => {
+  await withOidcBroker({}, async ({ completed, authorizationUrl, local, revocations, tokenRequest, verifier }) => {
     assert.equal(completed.status, 200);
     assert.equal(completed.body.auth_mode, "browser_oidc");
     assert.equal(completed.body.profile.sub, "human-user");
@@ -119,6 +130,38 @@ test("interactive PKCE login keeps verifier and tokens server-side", async () =>
     const expectedChallenge = createHash("sha256").update(verifier()).digest("base64url");
     assert.equal(authorizationUrl.searchParams.get("code_challenge"), expectedChallenge);
     assert.equal(getBrokerSession(completed.body.session_token).channel, "browser_oidc");
+
+    const loggedOut = await local("/api/auth/logout", {}, {
+      headers: { authorization: `Bearer ${completed.body.session_token}` }
+    });
+    assert.equal(loggedOut.status, 200);
+    assert.equal(loggedOut.body.signed_in, false);
+    assert.equal(loggedOut.body.revoked, true);
+    assert.deepEqual(loggedOut.body.token_revocation, [
+      { hint: "refresh_token", ok: true },
+      { hint: "access_token", ok: true }
+    ]);
+    assert.ok(loggedOut.body.end_session_path);
+    assert.equal(loggedOut.body.logout_state, new URL(loggedOut.body.end_session_path, "http://broker.test").searchParams.get("state"));
+    assert.equal(JSON.stringify(loggedOut.body).includes("id_token_hint"), false, "the ID token is not exposed in the tool response");
+    assert.equal(getBrokerSession(completed.body.session_token), null);
+
+    for (const revocation of revocations) {
+      assert.equal(revocation.headers.authorization, undefined, "the interactive PKCE revocation uses no client secret");
+      assert.equal(revocation.body.get("client_id"), CLIENT_ID);
+    }
+
+    const signoff = await local(loggedOut.body.end_session_path, undefined, { method: "GET", redirect: "manual" });
+    assert.equal(signoff.status, 302);
+    const signoffUrl = new URL(signoff.headers.location);
+    assert.equal(signoffUrl.pathname.endsWith("/as/signoff"), true);
+    assert.ok(signoffUrl.searchParams.get("id_token_hint"));
+    assert.equal(signoffUrl.searchParams.get("client_id"), CLIENT_ID);
+    assert.equal(signoffUrl.searchParams.get("post_logout_redirect_uri"), REDIRECT_URI);
+    assert.equal(signoffUrl.searchParams.get("state"), loggedOut.body.logout_state);
+
+    const replayedLogout = await local(loggedOut.body.end_session_path, undefined, { method: "GET", redirect: "manual" });
+    assert.equal(replayedLogout.status, 400);
 
     const replay = await local("/api/auth/oidc/complete", {
       code: "one-time-code",

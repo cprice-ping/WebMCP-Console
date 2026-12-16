@@ -6,6 +6,7 @@
 // broker-scoped session credential — never a PingOne Admin API bearer token.
 
 const TX_KEY = "p1.ciba.requestId";
+const LOGOUT_STATE_KEY = "p1.oidc.logoutState";
 
 function storageGet(key) {
   try {
@@ -45,6 +46,22 @@ export function setPendingCibaRequestId(requestId) {
 
 export function clearPendingCibaRequestId() {
   storageRemove(TX_KEY);
+}
+
+export function setPendingLogoutState(state) {
+  if (state) storageSet(LOGOUT_STATE_KEY, state);
+}
+
+export function consumePendingLogoutState() {
+  const state = storageGet(LOGOUT_STATE_KEY);
+  storageRemove(LOGOUT_STATE_KEY);
+  return state;
+}
+
+export function brokerLocation(path) {
+  const base = (window.CIBA_BROKER_BASE || "").replace(/\/$/, "");
+  if (!base || !path.startsWith("/")) throw new Error("Invalid broker logout URL.");
+  return `${base}${path}`;
 }
 
 async function brokerFetch(path, { sessionToken, ephemeral, ...options } = {}) {

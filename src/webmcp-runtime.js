@@ -70,7 +70,7 @@ const SELECT_ENVIRONMENT_TOOL = {
 const LOGOUT_TOOL = {
   name: "console.logout",
   title: "Sign out and destroy the session",
-  description: "Sign out of this console. Destroys the persisted browser session (including its tokens and CIBA state), unregisters every console tool, and exposes only ciba_login/auth_status. A fresh ciba_login or human sign-in is required before any further console operation.",
+  description: "Sign out of this console. Destroys the broker/local session, requests PingOne token revocation, unregisters every console tool, and exposes only ciba_login/auth_status. An interactive browser_oidc session additionally redirects the tab through PingOne's OIDC end-session endpoint to clear the hosted IdP session; CIBA stays non-navigational. A fresh login is required for further operations.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: false, consequentialHint: true }
 };
