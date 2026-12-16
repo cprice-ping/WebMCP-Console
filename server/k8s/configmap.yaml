@@ -14,3 +14,7 @@ data:
   # Leave blank to use the CIBA app's default flow policy
   # ("WebMCP - CIBA (Login)"). Set to an acr value to route explicitly.
   CIBA_SIGNIN_ACR_VALUES: ""
+  # Throttle unauthenticated approval-push requests.
+  CIBA_START_MAX_PER_IP: "5"
+  CIBA_START_MAX_PER_EMAIL: "3"
+  CIBA_MAX_PENDING: "100"

@@ -31,13 +31,66 @@ const TAB_POLL_ADVISORY_S = Number(process.env.CIBA_TAB_POLL_ADVISORY_S) || 10;
 // request_id → { auth_req_id, interval, expires_at, state, token, error, nextPollAt }
 const pendingRequests = new Map();
 
+// key (ip:<addr> or email:<addr>) → accepted /start attempt timestamps
+const startAttempts = new Map();
+
 const TOKEN_RETENTION_MS = 5 * 60 * 1000;
+
+function positiveIntEnv(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+function startWindowMs() {
+  return positiveIntEnv("CIBA_START_WINDOW_MS", 10 * 60 * 1000);
+}
+
+function maxStartPerIp() {
+  return positiveIntEnv("CIBA_START_MAX_PER_IP", 5);
+}
+
+function maxStartPerEmail() {
+  return positiveIntEnv("CIBA_START_MAX_PER_EMAIL", 3);
+}
+
+function maxPendingRequests() {
+  return positiveIntEnv("CIBA_MAX_PENDING", 100);
+}
 
 function pruneExpired() {
   const now = Date.now();
   for (const [id, entry] of pendingRequests) {
     if (now > entry.expires_at + TOKEN_RETENTION_MS) pendingRequests.delete(id);
   }
+  const cutoff = now - startWindowMs();
+  for (const [key, timestamps] of startAttempts) {
+    const recent = timestamps.filter((timestamp) => timestamp > cutoff);
+    if (recent.length > 0) startAttempts.set(key, recent);
+    else startAttempts.delete(key);
+  }
+}
+
+function recentAttempts(key, now) {
+  const cutoff = now - startWindowMs();
+  return (startAttempts.get(key) || []).filter((timestamp) => timestamp > cutoff);
+}
+
+function retryAfterSeconds(key, limit, now) {
+  const recent = recentAttempts(key, now);
+  if (recent.length < limit) return 0;
+  return Math.max(1, Math.ceil((recent[0] + startWindowMs() - now) / 1000));
+}
+
+function recordStartAttempt(key, now) {
+  const recent = recentAttempts(key, now);
+  recent.push(now);
+  startAttempts.set(key, recent);
+}
+
+function maskEmail(email) {
+  const [local = "", domain = ""] = String(email).split("@");
+  if (!domain) return "***";
+  return `${local.slice(0, 1)}***@${domain}`;
 }
 
 function pingOneBase() {
@@ -80,6 +133,38 @@ router.post("/start", async (req, res) => {
       code: "LOGIN_HINT_REQUIRED",
     });
   }
+
+  // This endpoint is unauthenticated: throttle per client address and per
+  // target email, and cap concurrent ceremonies so it cannot be used to
+  // spray approval pushes or grow memory without bound.
+  const now = Date.now();
+  const ipKey = `ip:${req.ip || req.socket?.remoteAddress || "unknown"}`;
+  const emailKey = `email:${email.toLowerCase()}`;
+  const retryAfter = Math.max(
+    retryAfterSeconds(ipKey, maxStartPerIp(), now),
+    retryAfterSeconds(emailKey, maxStartPerEmail(), now)
+  );
+  if (retryAfter > 0) {
+    res.set("Retry-After", String(retryAfter));
+    return res.status(429).json({
+      error: "Too many CIBA approval requests. Try again later.",
+      retry_after: retryAfter,
+    });
+  }
+
+  const pendingCount = [...pendingRequests.values()].filter(
+    (entry) => entry.state === "pending" || entry.state === "approved"
+  ).length;
+  if (pendingCount >= maxPendingRequests()) {
+    res.set("Retry-After", "60");
+    return res.status(429).json({
+      error: "Too many pending CIBA requests. Try again later.",
+      retry_after: 60,
+    });
+  }
+
+  recordStartAttempt(ipKey, now);
+  recordStartAttempt(emailKey, now);
 
   try {
     const body = new URLSearchParams({
@@ -129,7 +214,7 @@ router.post("/start", async (req, res) => {
       nextPollAt: 0,
     });
 
-    console.log(`[auth] CIBA started — request_id: ${requestId}, login_hint: ${email}`);
+    console.log(`[auth] CIBA started — request_id: ${requestId}, login_hint: ${maskEmail(email)}`);
 
     // auth_req_id is NEVER returned to the client.
     return res.json({
@@ -137,6 +222,7 @@ router.post("/start", async (req, res) => {
       login_hint: email,
       expires_in: expiresIn,
       interval,
+      retry_after: Math.max(interval, TAB_POLL_ADVISORY_S),
       detail: "An approval request is being pushed to the person's device. Poll /status.",
     });
   } catch (err) {

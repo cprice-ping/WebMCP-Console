@@ -6,7 +6,7 @@ A browser demo of a PingOne Admin Console wired to [WebMCP](https://webmachinele
 - A common WebMCP tool that opens pages: `console.open_page`
 - Context-relevant tools that appear dynamically based on the active page
 - Runtime registration through the WebMCP API: `document.modelContext.registerTool()` with an `AbortSignal` per page-scoped tool (there is no `unregisterTool()` — abort the signal to unregister)
-- All tools operate on real PingOne Admin API resources using the signed-in user's OIDC access token
+- All tools operate on real PingOne Admin API resources through the CIBA broker's closed operation vocabulary; PingOne tokens stay server-side
 
 ## GitHub Pages Deployment
 
@@ -76,18 +76,18 @@ Tools for deployments, feature flags, rollback, cluster scaling, secret rotation
 
 ## Agent sign-in with CIBA (`ciba_login`)
 
-The OIDC redirect needs this tab to navigate — which destroys a headless or ephemeral tab an agent may be driving. The `ciba_login` tool inverts that: the authorization server pushes the approval to the person's device, and the tab never navigates.
+A redirect-based sign-in would require this tab to navigate — which destroys a headless or ephemeral tab an agent may be driving. The `ciba_login` tool inverts that: the authorization server pushes the approval to the person's device, and the tab never navigates. CIBA is the only sign-in path; the browser-side OIDC redirect flow has been removed.
 
 - `ciba_login { email }` (signed out only) — starts a CIBA backchannel authorization through the broker (`server/`), which calls `/as/cibaAuthorization` with the confidential CIBA client. The person gets a PingOne Verify push (plus an email magic link) and approves; the agent polls `auth_status { request_id }` honoring `retry_after` until `approved`, then the session is established automatically.
-- `auth_status { request_id? }` — without `request_id`: reports the current session. With one: polls the pending ceremony (`pending` / `approved` / `denied` / `expired`).
+- `auth_status { request_id? }` — without `request_id`: reports the current session. With one: polls the pending ceremony (`pending` / `approved` / `denied` / `expired` / `error`).
 - While signed out, the console registers ONLY these two tools; after sign-in they're unregistered and the console tool set appears. Sign-out swaps them back.
-- Sessions established this way carry `auth_mode: "ciba"` and only an opaque `brokerToken` — not the CIBA client's PingOne bearer tokens.
+- Sessions established this way carry `authMode: "ciba"` in the stored session (the `auth_status` tool reports `auth_mode`) and only an opaque `brokerToken` — not the CIBA client's PingOne bearer tokens.
 
-The broker holds the client secret, `auth_req_id`, and PingOne token set server-side. While the approval is pending the tab only sees a random `request_id`; after approval, one-time session establishment returns an opaque broker session plus display-safe profile claims. Run it from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`).
+The broker holds the client secret, `auth_req_id`, and PingOne token set server-side. While the approval is pending the tab only sees a random `request_id`; after approval, one-time session establishment returns an opaque broker session plus display-safe profile claims. Run the broker from `server/` (`cp .env.example .env`, fill in the CIBA client credentials, `npm install && npm start`, or `docker-compose up --build`). For local dev, point the SPA at a local broker with `?broker=http://localhost:3000`; otherwise it defaults to the deployed ingress host.
 
 ### Capability confinement (CIBA sessions)
 
-For CIBA-backed sessions, the broker is a **BFF capability gateway**, not a PingOne proxy:
+The broker is a **BFF capability gateway**, not a PingOne proxy:
 
 - Every console workflow calls `POST /api/operations/:operation` with the opaque broker credential.
 - The broker accepts only a fixed operation vocabulary (`users.list`, `applications.create`, `audit.activities.list`, etc.) with validated inputs. Callers cannot supply arbitrary PingOne URLs, paths, or HTTP methods.
@@ -95,9 +95,9 @@ For CIBA-backed sessions, the broker is a **BFF capability gateway**, not a Ping
 - Agent or human code that bypasses WebMCP can still invoke the same narrow broker operations, but it cannot take the broker credential directly to PingOne or reach any additional PingOne capability.
 - `console.logout` calls `POST /api/auth/logout` to destroy the server-side session, in addition to removing the browser's local copy.
 
-This containment applies to **CIBA sessions**. The legacy browser-side OIDC Authorization Code + PKCE path still receives a PingOne token in the SPA and calls the Admin SDK directly; treat that path as a direct-token browser session, not broker-confined.
+CIBA is the only sign-in path: there is no browser-side OIDC/direct-token login or direct Admin API transport. The browser holds only a broker session credential and display-safe profile claims; every console operation goes through the broker.
 
-Both CIBA auth/operation routing and browser-session shape are covered by `npm test`, including assertions that access, ID, and refresh tokens never appear in broker responses.
+`npm test` covers CIBA auth/operation routing, browser-session shape, broker throttling, WebMCP registration lifecycle, and audit pagination, including assertions that access, ID, and refresh tokens never appear in broker responses.
 
 ### k8s deploy (broker)
 
@@ -126,38 +126,28 @@ The ingress host is `webmcp-consoleapi.ping-devops.com` — which is also the de
 
 ### PingOne configuration (Administrators environment)
 
-1. **OIDC SPA client** ("WebMCP-Console - SPA") — Authorization Code + PKCE, redirect URIs for the Pages URL and localhost.
-2. **CIBA client** ("WebMCP-Console - CIBA") — confidential (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env`.
-3. **DaVinci flow** ("WebMCP-Console -- CIBA (Login)") — a CIBA-flow (Settings → CIBA Flow toggle) ending in **Return CIBA Success / Return CIBA Error** connectors: `findUser(loginHint)` → OOB start → email magic link → OOB continue → Recognize `authenticateUser` push → success/error.
-4. **DaVinci app + flow policy** ("WebMCP Console" / "WebMCP - CIBA (Login)", trigger AUTHENTICATION + CIBA) — assigned to the CIBA OIDC client's flow policy.
-5. **openid resource grant** — the CIBA client is granted `openid`, `profile`, `email` scopes.
+1. **CIBA client** ("WebMCP-Console - CIBA") — confidential (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env`.
+2. **DaVinci flow** ("WebMCP-Console -- CIBA (Login)") — a CIBA-flow (Settings → CIBA Flow toggle) ending in **Return CIBA Success / Return CIBA Error** connectors: `findUser(loginHint)` → OOB start → email magic link → OOB continue → Recognize `authenticateUser` push → success/error.
+3. **DaVinci app + flow policy** ("WebMCP Console" / "WebMCP - CIBA (Login)", trigger AUTHENTICATION + CIBA) — assigned to the CIBA OIDC client's flow policy.
+4. **openid resource grant** — the CIBA client is granted `openid`, `profile`, `email` scopes.
+
+The signed-in user needs the appropriate **PingOne delegated-admin role assignments** on the organization/environment they will manage. The Admin resource server authorizes requests by resolving the admin-role bindings and organization/environment scope configured for the token's `sub`, not by reading scopes from the token or application configuration. Start with a delegated admin rather than a normal end-user account. A user with insufficient roles can still sign in, but affected API calls return `403` errors in the console.
 
 One remaining manual step: the PingOne Notifications DaVinci connector instance ("PingOne Notifications") needs a real **worker application client ID/secret** with the "Email Notification Sender" permission so the flow can email the magic link — configure it in the DaVinci connector UI.
 
 ## Backend architecture
 
-The Console UI remains static and runs from Pages. The separately hosted broker owns CIBA authentication, server-side PingOne credentials, and the fixed operation endpoints used by CIBA-backed tools. Its session map is in-memory: run one replica, or replace the store with shared durable session storage before scaling horizontally.
+The Console UI remains static and runs from Pages. The separately hosted broker (`server/`) owns CIBA authentication, server-side PingOne credentials, and the fixed operation endpoints used by console tools.
 
-## PingOne OIDC Login (new)
+Broker endpoints:
 
-The app now includes a browser-side OIDC Authorization Code + PKCE login flow.
+- `POST /api/auth/start` — starts a CIBA backchannel authorization; returns only a random `request_id` and the tab-facing poll cadence (`retry_after`).
+- `GET /api/auth/status?request_id=…` — proxy-polls PingOne's CIBA token endpoint honoring the AS's `interval` and `slow_down`; reports `pending` / `approved` / `denied` / `expired` / `error` (and `consumed` after pickup; unknown request IDs return `404`).
+- `POST /api/auth/token` — one-time session establishment; consumes the approved ceremony and returns an opaque `session_token` plus display-safe profile claims, never PingOne tokens.
+- `POST /api/auth/logout` — revokes the server-side session for a bearer credential (`{ signed_in: false, revoked }`); an invalid handle still succeeds.
+- `POST /api/operations/:operation` — authenticated with the broker session credential; accepts only the closed, validated operation vocabulary in `server/lib/pingone-operations.js`.
+- `GET /health` — liveness/readiness check.
 
-When you click **Login with PingOne**, it builds the authorize URL using:
+Broker sessions live in an in-memory map (`server/session-store.js`) and expire with the PingOne access token response's `expires_in` (no refresh); pending CIBA ceremonies are retained for five minutes after expiry. Run one replica, or replace the store with shared durable session storage before scaling horizontally.
 
-- EnvID: `https://auth.pingone.com/<envId>/as/authorize`
-- ClientID: your OIDC SPA application client ID
-- Redirect URI: current page URL (for example `https://cprice-ping.github.io/WebMCP-Console/`)
-
-### PingOne app configuration checklist
-
-1. Create or use an OIDC application configured as a public SPA client.
-2. Enable Authorization Code with PKCE.
-3. Add the redirect URI for your deployed page exactly:
-	`https://cprice-ping.github.io/WebMCP-Console/`
-4. Use `openid` for the identity handshake; `profile` and `email` are only used to populate the signed-in user display. There are no PingOne Admin API scopes to configure on the OIDC application.
-
-The signed-in user needs the appropriate **PingOne delegated-admin role assignments** on the organization/environment they will manage. The Admin resource server authorizes requests by resolving the admin-role bindings and organization/environment scope configured for the token's `sub`, not by reading scopes from the token or application configuration. Adding scopes to the OIDC application cannot unlock admin operations.
-
-For example, directory administration (users, populations, and enabling/disabling accounts), application management, MFA device administration, and organization/environment creation are separate role-governed operations. Start with a delegated admin rather than a normal end-user account. A user with insufficient roles can still sign in, but affected API calls return `403` errors in the console.
-
-After callback, the app exchanges the code at `https://auth.pingone.com/<envId>/as/token` and stores token data in localStorage. No worker `CLIENT_CREDENTIALS` token is involved in this SPA flow: worker applications have their own role assignments independent of a user `sub`.
+Because `/api/auth/start` is unauthenticated, it is throttled per client IP and per target email (`CIBA_START_WINDOW_MS` default 10 minutes, `CIBA_START_MAX_PER_IP` default 5, `CIBA_START_MAX_PER_EMAIL` default 3) and caps concurrent pending/approved ceremonies (`CIBA_MAX_PENDING` default 100), returning `429` with `Retry-After`. When running behind a reverse proxy, set `TRUST_PROXY` so the per-IP limit sees client addresses rather than the proxy's; k8s deployment sets it to `1` for the ingress hop.

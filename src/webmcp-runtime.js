@@ -395,9 +395,9 @@ const CONTEXT_TOOL_TEMPLATES = {
   ]
 };
 
-// Sign-in tools for agent-only contexts. The OIDC redirect needs this tab to
-// navigate; when an agent drives a headless or ephemeral tab, navigation
-// destroys it. ciba_login inverts the burden: the authorization server pushes
+// Sign-in tools for agent-only contexts. A redirect-based sign-in would need
+// this tab to navigate; when an agent drives a headless or ephemeral tab,
+// navigation destroys it. ciba_login inverts the burden: the authorization server pushes
 // the approval to the person's device (PingOne Verify push / email magic
 // link); the tab never navigates and only polls auth_status. Both tools are
 // registered while signed OUT and unregistered once a session exists.
@@ -595,6 +595,11 @@ export class WebMCPToolRegistry {
       return;
     }
     if (!this.isAuthenticated()) {
+      // Drop the signed-in tool set before exposing the CIBA pair — including
+      // the long-lived always-on registrations, which have their own controller.
+      this.alwaysOnController?.abort();
+      this.alwaysOnController = null;
+      this.alwaysOnRegistered = [];
       await this.registerSignoutTools();
       return;
     }

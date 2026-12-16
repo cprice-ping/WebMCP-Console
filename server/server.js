@@ -28,6 +28,11 @@ import operationsRouter from "./routes/operations.js";
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+if (process.env.TRUST_PROXY) {
+  const value = process.env.TRUST_PROXY;
+  app.set("trust proxy", /^\d+$/.test(value) ? Number(value) : value === "true" ? true : value);
+}
+
 const allowedOrigins = (process.env.ALLOWED_ORIGIN || "http://localhost:5173,http://localhost:4173")
   .split(",")
   .map((s) => s.trim());

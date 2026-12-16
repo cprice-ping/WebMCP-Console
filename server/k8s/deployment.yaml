@@ -40,6 +40,26 @@ spec:
                   name: consoleapi-config
                   key: CIBA_SIGNIN_ACR_VALUES
                   optional: true
+            - name: TRUST_PROXY
+              value: "1"
+            - name: CIBA_START_MAX_PER_IP
+              valueFrom:
+                configMapKeyRef:
+                  name: consoleapi-config
+                  key: CIBA_START_MAX_PER_IP
+                  optional: true
+            - name: CIBA_START_MAX_PER_EMAIL
+              valueFrom:
+                configMapKeyRef:
+                  name: consoleapi-config
+                  key: CIBA_START_MAX_PER_EMAIL
+                  optional: true
+            - name: CIBA_MAX_PENDING
+              valueFrom:
+                configMapKeyRef:
+                  name: consoleapi-config
+                  key: CIBA_MAX_PENDING
+                  optional: true
           # Secret env vars — sourced from the Secret
           envFrom:
             - secretRef:

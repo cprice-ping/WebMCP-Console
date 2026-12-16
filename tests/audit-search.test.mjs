@@ -16,13 +16,15 @@ function createAuditFixture() {
 }
 
 // Apply the query's bounds and cursor to a multi-day fixture, approximating
-// the PingOne activities endpoint without making a live network request.
+// the broker's audit.activities.list operation without a live request.
 function mockAuditApi(fixture) {
   const calls = [];
-  globalThis.fetch = async (requestUrl) => {
+  globalThis.window = { CIBA_BROKER_BASE: "https://broker.example" };
+  globalThis.fetch = async (requestUrl, options = {}) => {
     const url = new URL(requestUrl);
-    calls.push(url);
-    const filter = url.searchParams.get("filter") || "";
+    const input = JSON.parse(options.body || "{}");
+    calls.push({ url, input });
+    const filter = input.filter || "";
     let since = -Infinity;
     let until = Infinity;
     for (const match of filter.matchAll(/recordedAt (ge|lt) "([^"]+)"/g)) {
@@ -33,8 +35,8 @@ function mockAuditApi(fixture) {
     const matching = fixture.filter(
       (activity) => Date.parse(activity.recordedAt) >= since && Date.parse(activity.recordedAt) < until
     );
-    const limit = Number(url.searchParams.get("limit") || 25);
-    const offset = Number(url.searchParams.get("cursor")?.replace("page-", "") || 0);
+    const limit = Number(input.limit || 25);
+    const offset = Number(String(input.cursor || "").replace("page-", "") || 0);
     const activities = matching.slice(offset, offset + limit).map(
       (activity) => ({ ...activity, result: { status: "SUCCESS" } })
     );
@@ -44,10 +46,10 @@ function mockAuditApi(fixture) {
       status: 200,
       headers: { get: () => "application/json" },
       json: async () => ({
-        _embedded: { activities },
-        ...(nextOffset < matching.length
-          ? { _links: { next: { href: `https://api.pingone.com/v1/environments/env-1/activities?cursor=page-${nextOffset}` } } }
-          : {})
+        data: {
+          activities,
+          nextCursor: nextOffset < matching.length ? `page-${nextOffset}` : null
+        }
       })
     };
   };
@@ -57,7 +59,7 @@ function mockAuditApi(fixture) {
 function auditHandler() {
   return createP1Workflows({
     state: {
-      auth: { session: { accessToken: "test-token" } },
+      auth: { session: { brokerToken: "test-token" } },
       p1: { selectedEnvId: "env-1" }
     },
     render() {},
@@ -74,7 +76,8 @@ test("since-only returns events across multiple days and completes the window at
   assert.equal(result.ok, true);
   assert.deepEqual(result.activities.map((activity) => activity.id).sort(), ["one-day", "three-days"]);
   assert.equal(new Set(result.activities.map((activity) => activity.recordedAt.slice(0, 10))).size, 2);
-  const filter = calls[0].searchParams.get("filter");
+  assert.equal(calls[0].url.pathname, "/api/operations/audit.activities.list");
+  const filter = calls[0].input.filter;
   assert.ok(filter.startsWith(`recordedAt ge "${since}" and `));
   assert.match(filter, /recordedAt lt "/, "since-only must run through now, not PingOne's implicit 24h window");
 });
@@ -94,7 +97,7 @@ test("until-only returns everything in its safe two-year window, not just the la
   expectedLower.setUTCFullYear(expectedLower.getUTCFullYear() - 2);
   expectedLower.setUTCDate(expectedLower.getUTCDate() + 1);
   assert.equal(
-    calls[0].searchParams.get("filter"),
+    calls[0].input.filter,
     `recordedAt ge "${expectedLower.toISOString()}" and recordedAt lt "${until}"`
   );
   assert.ok(!result.filter.includes("1970-01-01"));
@@ -106,7 +109,7 @@ test("no bounds returns HTTP 200 latest events and sends no filter parameter", a
 
   assert.equal(result.ok, true);
   assert.equal(result.count, 5);
-  assert.equal(calls[0].searchParams.has("filter"), false);
+  assert.equal(calls[0].input.filter, undefined);
   assert.equal(Object.hasOwn(result, "filter"), false);
 });
 
@@ -119,7 +122,7 @@ test("explicit since and until still form the caller's exact window", async () =
 
   assert.deepEqual(result.activities.map((activity) => activity.id), ["three-days"]);
   assert.equal(
-    calls[0].searchParams.get("filter"),
+    calls[0].input.filter,
     `recordedAt ge "${since}" and recordedAt lt "${until}"`
   );
 });
@@ -135,7 +138,7 @@ test("has_more exposes the next cursor and the following page uses it", async ()
   assert.deepEqual(first.activities.map((activity) => activity.id), ["one-day", "three-days"]);
 
   const second = await handler({ limit: 2, cursor: first.next_cursor });
-  assert.equal(calls[1].searchParams.get("cursor"), "page-2");
+  assert.equal(calls[1].input.cursor, "page-2");
   assert.equal(second.count, 2);
   assert.equal(second.has_more, false);
   assert.equal(Object.hasOwn(second, "next_cursor"), false);

@@ -53,10 +53,9 @@ function countOrDash(values, loading) {
   return values.length;
 }
 
-export function createViews({ state, registry, navGroups, pageLabel, getPreferredUsername, getAuthzEndpoint }) {
+export function createViews({ state, registry, navGroups, pageLabel, getPreferredUsername }) {
   function loginPageMarkup() {
-    const { config, pendingCallback, status } = state.auth;
-    const redirectUri = window.location.origin + window.location.pathname;
+    const { status } = state.auth;
     const pendingCiba = state.pendingCibaEmail
       ? `<p class="auth-status">Approval request sent to <strong>${escapeHtml(state.pendingCibaEmail)}</strong>. Approve it on your device to sign in.</p>`
       : "";
@@ -66,30 +65,10 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
         <div class="login-box">
           <header class="login-header">
             <h1>PingOne Admin Console</h1>
-            <p>Sign in with your PingOne credentials</p>
+            <p>Sign in with a push approval to your device</p>
           </header>
           <section class="login-form-panel">
-            <h2>OIDC Configuration</h2>
-            <p class="auth-note">Enter your PingOne Admin Environment ID and OIDC SPA Client ID to begin login.</p>
-            <form data-auth-form="true" class="auth-form">
-              <label>
-                PingOne EnvID
-                <input name="envId" value="${escapeHtml(config.envId)}" placeholder="2087f9ab-c416-45c4-92f1-22bbc894407c" required />
-              </label>
-              <label>
-                OIDC ClientID
-                <input name="clientId" value="${escapeHtml(config.clientId)}" placeholder="e78f5782-cb8a-4b31-888a-32184f9afa48" required />
-              </label>
-              <label>
-                Redirect URI
-                <input name="redirectUri" value="${escapeHtml(redirectUri)}" readonly />
-              </label>
-              <button type="submit" class="login-button">${pendingCallback ? "Completing login..." : "Login with PingOne"}</button>
-            </form>
-            <p class="auth-status">${escapeHtml(status || "")}</p>
-            <p class="auth-endpoint">Authorize endpoint: ${config.envId ? escapeHtml(getAuthzEndpoint(config.envId)) : "https://auth.pingone.com/&lt;envId&gt;/as/authorize"}</p>
-            <hr class="login-divider" />
-            <h2>Or sign in with a push approval (CIBA)</h2>
+            <h2>Sign in with CIBA</h2>
             <p class="auth-note">An approval request is sent to your device — no redirect. Used by the <code>ciba_login</code> WebMCP tool; requires the CIBA broker to be running.</p>
             ${pendingCiba}
             <form data-ciba-form="true" class="auth-form">
@@ -99,6 +78,7 @@ export function createViews({ state, registry, navGroups, pageLabel, getPreferre
               </label>
               <button type="submit" class="login-button">Send approval to my device</button>
             </form>
+            <p class="auth-status">${escapeHtml(status || "")}</p>
           </section>
           <section class="login-form-panel agent-note">
             <h2>For AI agents (WebMCP)</h2>

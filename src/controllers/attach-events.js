@@ -7,14 +7,17 @@ import {
   clearPendingCibaRequestId,
   setPendingCibaRequestId
 } from "../ciba-broker.js";
-import { saveOidcSession } from "../pingone-oidc.js";
+import { saveSession } from "../session.js";
 
-function parseField(schema, value) {
+export function parseField(schema, value) {
   if (schema.type === "boolean") {
     return value === "true";
   }
   if (schema.type === "number") {
-    return Number(value);
+    const trimmed = String(value ?? "").trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
   }
   return value;
 }
@@ -27,8 +30,6 @@ export function attachEvents({
   workflows,
   saveLastEnvId,
   signOut,
-  saveOidcConfig,
-  buildAuthorizationUrl,
   addActivity
 }) {
   const navButtons = app.querySelectorAll("[data-nav-page]");
@@ -53,32 +54,6 @@ export function attachEvents({
     });
   }
 
-  const authForm = app.querySelector("form[data-auth-form]");
-  if (authForm) {
-    authForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const formData = new FormData(authForm);
-      const envId = String(formData.get("envId") || "").trim();
-      const clientId = String(formData.get("clientId") || "").trim();
-      const redirectUri = String(formData.get("redirectUri") || "").trim();
-
-      state.auth.config = { envId, clientId };
-      saveOidcConfig(state.auth.config);
-
-      try {
-        const authUrl = await buildAuthorizationUrl({ envId, clientId, redirectUri });
-        state.auth.status = "Redirecting to PingOne authorize endpoint...";
-        render();
-        window.location.assign(authUrl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown OIDC error";
-        state.auth.status = `Login setup failed: ${message}`;
-        addActivity({ tool: "auth.login", result: state.auth.status });
-        render();
-      }
-    });
-  }
-
   const cibaForm = app.querySelector("form[data-ciba-form]");
   if (cibaForm) {
     cibaForm.addEventListener("submit", async (event) => {
@@ -92,7 +67,7 @@ export function attachEvents({
         state.auth.status = "";
         addActivity({ tool: "ciba_login", result: `Backchannel auth started for ${email} (human-initiated)` });
         render();
-        pollCibaForUi(start.request_id);
+        pollCibaForUi(start.request_id, 0, (Number(start.retry_after) || 10) * 1000);
       } catch (error) {
         state.auth.status = `CIBA sign-in failed: ${error.message}`;
         addActivity({ tool: "ciba_login", result: `Error: ${error.message}` });
@@ -101,8 +76,9 @@ export function attachEvents({
     });
   }
 
-  // UI-side CIBA polling: same broker, human-friendly completion.
-  function pollCibaForUi(requestId, attempt = 0) {
+  // UI-side CIBA polling: same broker, human-friendly completion. Honor the
+  // broker's retry_after cadence — never poll faster than it asks.
+  function pollCibaForUi(requestId, attempt = 0, delayMs = 10000) {
     if (attempt > 60 || state.auth.session || getPendingCibaRequestId() !== requestId) return;
     setTimeout(async () => {
       try {
@@ -115,7 +91,7 @@ export function attachEvents({
           // resurrect a session from an approval polling after logout.
           if (state.auth.session || getPendingCibaRequestId() !== requestId) return;
           state.auth.session = toConsoleSession(brokerSession);
-          saveOidcSession(state.auth.session);
+          saveSession(state.auth.session);
           clearPendingCibaRequestId();
           state.pendingCibaEmail = "";
           state.auth.status = "Login successful via push approval.";
@@ -127,7 +103,7 @@ export function attachEvents({
           return;
         }
         if (status.status === "pending") {
-          pollCibaForUi(requestId, attempt + 1);
+          pollCibaForUi(requestId, attempt + 1, (Number(status.retry_after) || 10) * 1000);
           return;
         }
         clearPendingCibaRequestId();
@@ -138,7 +114,7 @@ export function attachEvents({
         state.auth.status = `CIBA polling failed: ${error.message}`;
         render();
       }
-    }, 5000);
+    }, delayMs);
   }
 
   const signOutButton = app.querySelector("[data-signout]");
@@ -159,10 +135,14 @@ export function attachEvents({
       }
 
       const schemaProps = tool.inputSchema?.properties || {};
+      const requiredFields = new Set(tool.inputSchema?.required || []);
       const formData = new FormData(form);
       const args = {};
       Object.entries(schemaProps).forEach(([key, schema]) => {
-        args[key] = parseField(schema, String(formData.get(key) ?? ""));
+        const parsed = parseField(schema, String(formData.get(key) ?? ""));
+        if (parsed === undefined) return;
+        if (parsed === "" && !requiredFields.has(key)) return;
+        args[key] = parsed;
       });
 
       const outputElement = app.querySelector("#tool-output");

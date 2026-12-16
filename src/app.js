@@ -12,24 +12,12 @@ import {
   setPendingCibaRequestId,
   clearPendingCibaRequestId
 } from "./ciba-broker.js";
-import {
-  buildAuthorizationUrl,
-  clearOidcSession,
-  completeLoginFromCurrentUrl,
-  getPreferredUsername,
-  getAuthzEndpoint,
-  loadOidcConfig,
-  loadOidcSession,
-  saveOidcConfig,
-  saveOidcSession
-} from "./pingone-oidc.js";
+import { clearSession, getPreferredUsername, loadSession, saveSession } from "./session.js";
 
 const state = {
   activePage: "overview",
   auth: {
-    config: loadOidcConfig(),
-    session: loadOidcSession(),
-    pendingCallback: false,
+    session: loadSession(),
     status: ""
   },
   webmcp: {
@@ -49,12 +37,13 @@ const state = {
   activity: []
 };
 
-// CIBA sessions created by older builds contain direct PingOne tokens. Do not
-// carry them forward: containment starts with a fresh broker-backed approval.
-if (state.auth.session?.authMode === "ciba" && !state.auth.session.brokerToken) {
-  clearOidcSession();
+// Sessions created by older builds contain direct PingOne tokens (or a CIBA
+// session without the broker credential). Do not carry them forward: the
+// broker is now the only sign-in path and the only operation transport.
+if (state.auth.session && !state.auth.session.brokerToken) {
+  clearSession();
   state.auth.session = null;
-  state.auth.status = "CIBA session storage was upgraded; please sign in again.";
+  state.auth.status = "Session storage was upgraded; please sign in again.";
 }
 
 const app = document.querySelector("#app");
@@ -151,7 +140,7 @@ const signoutToolHandlers = {
         }
         const session = toConsoleSession(brokerSession);
         state.auth.session = session;
-        saveOidcSession(session);
+        saveSession(session);
         clearPendingCibaRequestId();
         addActivity({ tool: "ciba_login", result: "Approved — broker session established." });
 
@@ -216,7 +205,7 @@ async function signOut() {
     }
   }
   clearPendingCibaRequestId();
-  clearOidcSession();
+  clearSession();
   state.pendingCibaEmail = "";
   state.auth.session = null;
   state.auth.status = "Signed out.";
@@ -269,8 +258,7 @@ const views = createViews({
   registry,
   navGroups: NAV_GROUPS,
   pageLabel,
-  getPreferredUsername,
-  getAuthzEndpoint
+  getPreferredUsername
 });
 
 state.webmcp.supported = registry.initialize().supported;
@@ -292,38 +280,15 @@ function render() {
     workflows,
     saveLastEnvId,
     signOut,
-    saveOidcConfig,
-    buildAuthorizationUrl,
     addActivity
   });
 }
 
 async function bootstrap() {
-  state.auth.pendingCallback = true;
   render();
 
-  try {
-    const callback = await completeLoginFromCurrentUrl();
-    if (callback.handled && callback.error) {
-      state.auth.status = callback.error;
-      addActivity({ tool: "auth.callback", result: callback.error });
-    }
-    if (callback.handled && callback.session) {
-      state.auth.session = callback.session;
-      state.auth.status = "Login successful. Tokens stored in localStorage.";
-      addActivity({ tool: "auth.callback", result: "OIDC login completed and token received." });
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown callback error";
-    state.auth.status = `Callback handling failed: ${message}`;
-    addActivity({ tool: "auth.callback", result: state.auth.status });
-  }
-
-  state.auth.pendingCallback = false;
-
-  await workflows.hydrateUserIdentity();
-
   if (state.auth.session) {
+    await workflows.hydrateUserIdentity();
     await workflows.loadEnvironments();
   }
 
