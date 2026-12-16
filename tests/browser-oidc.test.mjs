@@ -7,7 +7,7 @@ import { getBrokerSession } from "../server/session-store.js";
 
 const require = createRequire(new URL("../server/package.json", import.meta.url));
 const express = require("express");
-const CLIENT_ID = "e78f5782-cb8a-4b31-888a-32184f9afa48";
+const CLIENT_ID = "9691a97b-0a88-49d5-b566-44ca4750b244";
 const REDIRECT_URI = "https://cprice-ping.github.io/WebMCP-Console/";
 
 function jsonResponse(payload, status = 200) {

@@ -30,7 +30,7 @@ spec:
               value: "2087f9ab-c416-45c4-92f1-22bbc894407c"
             # Public PKCE client for interactive human sign-in. No secret.
             - name: BROWSER_CLIENT_ID
-              value: "e78f5782-cb8a-4b31-888a-32184f9afa48"
+              value: "9691a97b-0a88-49d5-b566-44ca4750b244"
             - name: BROWSER_REDIRECT_URI
               value: "https://cprice-ping.github.io/WebMCP-Console/"
             - name: CIBA_TAB_POLL_ADVISORY_S

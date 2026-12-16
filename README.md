@@ -134,7 +134,7 @@ The ingress host is `webmcp-consoleapi.ping-devops.com` — which is also the de
 
 ### PingOne configuration (Administrators environment)
 
-1. **Interactive browser client** ("WebMCP-Console - SPA") — public Authorization Code + PKCE client `e78f5782-cb8a-4b31-888a-32184f9afa48`, with `https://cprice-ping.github.io/WebMCP-Console/` (and the local dev redirect URI) registered. Set `BROWSER_CLIENT_ID` and `BROWSER_REDIRECT_URI` on the broker; **no client secret is used**.
+1. **Interactive browser client** ("WebMCP-Console - SPA") — public Authorization Code + PKCE client `9691a97b-0a88-49d5-b566-44ca4750b244`, with `https://cprice-ping.github.io/WebMCP-Console/` (and the local dev redirect URI) registered. Set `BROWSER_CLIENT_ID` and `BROWSER_REDIRECT_URI` on the broker; **no client secret is used**.
 2. **CIBA client** ("WebMCP-Console - CIBA") — confidential (`CLIENT_SECRET_BASIC`) with the **CIBA grant** enabled; no redirect URIs. Its client secret goes in `server/.env` or the `consoleapi-secrets` k8s secret.
 3. **DaVinci flow** ("WebMCP-Console -- CIBA (Login)") — a CIBA-flow (Settings → CIBA Flow toggle) ending in **Return CIBA Success / Return CIBA Error** connectors: `findUser(loginHint)` → OOB start → email magic link → OOB continue → Recognize `authenticateUser` push → success/error.
 4. **DaVinci app + flow policy** ("WebMCP Console" / "WebMCP - CIBA (Login)", trigger AUTHENTICATION + CIBA) — assigned to the CIBA OIDC client's flow policy.
